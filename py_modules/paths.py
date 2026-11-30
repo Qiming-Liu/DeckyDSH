@@ -23,6 +23,8 @@ OLD_DEFAULT_WORKSPACE = USER_HOME / "DeckyDSH-workspace"
 # Speech recognition: the pinned sherpa-onnx engine, the SenseVoice model and recordings.
 VOICE_MANIFEST = PLUGIN_DIR / "runtime" / "voice.json"
 VOICE_DIR = DATA_DIR / "voice"
+# What the player did recently (py_modules/activity.py), read by the player-context skill.
+ACTIVITY_DIR = DATA_DIR / "activity"
 
 
 def runtime_dir(version: str) -> Path:

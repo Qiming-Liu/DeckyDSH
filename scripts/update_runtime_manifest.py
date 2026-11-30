@@ -1,7 +1,7 @@
 """Write runtime/manifest.json for the DeepSeek Harness version the submodule pins.
 
 The runtime is the official `deepseek-harness-runtime-bin` wheel: one executable that
-bundles the dsh CLI and its Node.js. The manifest pins each platform's wheel by URL,
+bundles the dsh CLI and its Node.js. The manifest pins each platform's wheel by its URLs,
 size and SHA-256 so the plugin can verify what it downloads.
 """
 from __future__ import annotations
@@ -16,6 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 CLI_PACKAGE = ROOT / "dsh" / "apps" / "cli" / "package.json"
 MANIFEST = ROOT / "runtime" / "manifest.json"
 PYPI = "https://pypi.org/pypi/deepseek-harness-runtime-bin/{}/json"
+# PyPI mirrors that keep files.pythonhosted.org's /packages/ paths, tried in this
+# order after it. PyPI is slow or out of reach in mainland China, where most
+# DeepSeek users are; the pinned SHA-256 still decides what gets installed.
+MIRRORS = ("https://pypi.tuna.tsinghua.edu.cn/", "https://mirrors.aliyun.com/pypi/")
+PYPI_FILES = "https://files.pythonhosted.org/"
 # Wheel platform tag -> plugin platform key.
 PLATFORMS = {"manylinux_2_28_x86_64": "linux-x64", "manylinux_2_28_aarch64": "linux-arm64"}
 
@@ -29,13 +34,21 @@ def pep440(version: str) -> str:
     return base + ({"alpha": "a", "beta": "b", "rc": "rc"}[kind] + number if kind else "")
 
 
+def download_urls(url: str) -> list[str]:
+    """The PyPI file URL followed by the same file on each mirror."""
+    if not url.startswith(PYPI_FILES + "packages/"):
+        return [url]
+    path = url[len(PYPI_FILES):]
+    return [url, *(mirror + path for mirror in MIRRORS)]
+
+
 def build(version: str, release: dict) -> dict:
     assets = {}
     for item in release["urls"]:
         name = item["filename"]
         for tag, key in PLATFORMS.items():
             if name.endswith(f"-{tag}.whl"):
-                assets[key] = {"file": name, "url": item["url"], "size": item["size"],
+                assets[key] = {"file": name, "urls": download_urls(item["url"]), "size": item["size"],
                                "sha256": item["digests"]["sha256"]}
     missing = sorted(set(PLATFORMS.values()) - set(assets))
     if missing:

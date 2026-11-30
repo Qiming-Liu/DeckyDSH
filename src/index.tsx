@@ -1,8 +1,10 @@
-import { routerHook } from "@decky/api";
+import { addEventListener, removeEventListener, routerHook, toaster } from "@decky/api";
 import { definePlugin } from "@decky/ui";
 import { useEffect, useState } from "react";
+import { startActivity } from "./utils/activity";
 import { getStatus } from "./utils/backend";
-import { initLanguage, PLUGIN_NAME } from "./utils/i18n";
+import { getLanguage, initLanguage, PLUGIN_NAME, translate } from "./utils/i18n";
+import { panelVisible } from "./utils/panel";
 import { SETTINGS_ROUTE, SETUP_ROUTE } from "./utils/routes";
 import { SettingsPage } from "./views/Pages";
 import Panel from "./views/Panel";
@@ -19,10 +21,19 @@ function Title() {
   </div>;
 }
 
+/** A reply finished (sent only when the player turned the notification on). */
+function onReply(title: string, text: string, failed: boolean) {
+  if (panelVisible()) return;
+  const locale = getLanguage();
+  toaster.toast({ title: title || PLUGIN_NAME, body: failed ? translate(locale, "replyFailed") : text || translate(locale, "replyDone") });
+}
+
 export default definePlugin(() => {
   void initLanguage();
   routerHook.addRoute(SETUP_ROUTE, SetupPage, { exact: true });
   routerHook.addRoute(SETTINGS_ROUTE, SettingsPage, { exact: true });
+  const stopActivity = startActivity();
+  const replyListener = addEventListener<[string, string, boolean]>("chat_reply", onReply);
 
   return {
     name: PLUGIN_NAME,
@@ -30,6 +41,8 @@ export default definePlugin(() => {
     content: <Panel />,
     icon: <PluginGlyph />,
     onDismount() {
+      stopActivity();
+      removeEventListener("chat_reply", replyListener);
       routerHook.removeRoute(SETUP_ROUTE);
       routerHook.removeRoute(SETTINGS_ROUTE);
     },

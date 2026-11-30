@@ -8,6 +8,8 @@ import sys
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "py_modules"))
 
+import activity  # noqa: E402
+import agent_context  # noqa: E402
 import api_key  # noqa: E402
 import chat  # noqa: E402
 import decky  # noqa: E402
@@ -15,6 +17,7 @@ import installer  # noqa: E402
 import key_handoff  # noqa: E402
 import plugin_log  # noqa: E402
 import runtime  # noqa: E402
+import test_build  # noqa: E402
 import plugin_settings  # noqa: E402
 import uninstall_cleanup  # noqa: E402
 import voice  # noqa: E402
@@ -22,11 +25,28 @@ import voice  # noqa: E402
 # Decky kills a plugin still running five seconds after asking it to stop.
 UNLOAD_WAIT = 3.0
 INSTALLER = installer.Installer()
-CHAT = chat.ChatService()
+# Decky's event loop, for events sent from the chat's own threads.
+LOOP: list[asyncio.AbstractEventLoop] = []
+
+
+def _announce_reply(title: str, reply: str, failed: bool) -> None:
+    """Tell the frontend a reply is done, when the player asked for a notification."""
+    if not LOOP or not plugin_settings.load()["notify_on_reply"]:
+        return
+    text = " ".join(reply.replace("*", "").replace("`", "").split())
+    sent = decky.emit("chat_reply", title, text[:140], failed)
+    if asyncio.iscoroutine(sent):
+        asyncio.run_coroutine_threadsafe(sent, LOOP[0])
+
+
+CHAT = chat.ChatService(on_reply=_announce_reply)
 VOICE_INSTALLER = voice.VoiceInstaller()
 RECORDER = voice.Recorder()
 LOG = plugin_log.PluginLog(decky.DECKY_PLUGIN_LOG_DIR, "DeckyDSH")
 KEY_HANDOFF = key_handoff.KeyHandoff(on_saved=CHAT.restart)
+# Recording follows the setting; the flag saves reading settings.json on every event.
+_RECORDING = [plugin_settings.load()["record_activity"]]
+ACTIVITY = activity.ActivityLog(enabled=lambda: _RECORDING[0])
 
 
 async def _chat_call(function, *args) -> dict:
@@ -54,6 +74,7 @@ async def _voice_call(function, *args) -> dict:
 # never waits on the event loop: it runs on this thread, within that limit.
 def _stop_background_work() -> None:
     KEY_HANDOFF.stop()
+    ACTIVITY.stop()
     CHAT.stop()
     RECORDER.cancel()
     # Both installs are told to stop first, so their waits overlap within UNLOAD_WAIT.
@@ -120,13 +141,49 @@ class Plugin:
     async def key_handoff_stop(self) -> None:
         KEY_HANDOFF.stop()
 
+    async def test_notice(self) -> str:
+        return await asyncio.to_thread(test_build.pending)
+
+    async def acknowledge_test_notice(self) -> None:
+        await asyncio.to_thread(test_build.acknowledge)
+
     async def get_settings(self) -> dict:
         return plugin_settings.load()
 
     async def save_settings(self, changes: dict) -> dict:
         values = plugin_settings.save(changes)
+        _RECORDING[0] = values["record_activity"]
+        if not values["record_activity"]:
+            await asyncio.to_thread(ACTIVITY.clear)
         CHAT.restart()
         return values
+
+    # Settings > Skills: shipped skills are turned off through the settings, the
+    # player's own by moving their folder; a change applies from dsh's next start.
+    async def skills_list(self) -> list:
+        return await asyncio.to_thread(agent_context.list_skills, plugin_settings.load()["disabled_skills"])
+
+    async def skills_set_enabled(self, skill_id: str, source: str, enabled: bool) -> list:
+        def change():
+            if source == "bundled":
+                disabled = set(plugin_settings.load()["disabled_skills"])
+                (disabled.discard if enabled else disabled.add)(skill_id)
+                plugin_settings.save({"disabled_skills": sorted(disabled)})
+            else:
+                agent_context.set_user_skill(skill_id, enabled)
+            CHAT.restart()
+            return agent_context.list_skills(plugin_settings.load()["disabled_skills"])
+        return await asyncio.to_thread(change)
+
+    async def skills_delete(self, skill_id: str) -> list:
+        def remove():
+            agent_context.delete_user_skill(skill_id)
+            CHAT.restart()
+            return agent_context.list_skills(plugin_settings.load()["disabled_skills"])
+        return await asyncio.to_thread(remove)
+
+    async def activity_record(self, category: str, kind: str, data: dict | None = None) -> bool:
+        return await asyncio.to_thread(ACTIVITY.record, category, kind, data)
 
     async def chat_list(self) -> dict:
         return await _chat_call(CHAT.list)
@@ -149,6 +206,9 @@ class Plugin:
     async def chat_delete(self, session_id: str) -> dict:
         return await _chat_call(CHAT.delete, session_id)
 
+    async def chat_release(self) -> dict:
+        return await _chat_call(CHAT.release)
+
     async def chat_cancel(self, session_id: str) -> dict:
         return await _chat_call(CHAT.cancel, session_id)
 
@@ -169,8 +229,8 @@ class Plugin:
     async def voice_install_state(self) -> dict:
         return VOICE_INSTALLER.snapshot()
 
-    async def voice_start(self) -> dict:
-        return await _voice_call(RECORDER.start)
+    async def voice_start(self, language: str = "auto") -> dict:
+        return await _voice_call(RECORDER.start, language)
 
     async def voice_stop(self) -> dict:
         return await _voice_call(RECORDER.stop)
@@ -199,7 +259,9 @@ class Plugin:
     async def _main(self):
         # Replaces Decky's event-loop SIGTERM callback; see _stop_background_work.
         signal.signal(signal.SIGTERM, _terminate)
+        LOOP[:] = [asyncio.get_running_loop()]
         LOG.attach(decky.logger)
+        ACTIVITY.start()
         decky.logger.info("DeckyDSH %s loaded", decky.DECKY_PLUGIN_VERSION)
 
     async def _unload(self):

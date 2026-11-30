@@ -38,7 +38,29 @@ export interface Settings {
   risk_accepted: boolean;
   /** Show the words while still recording; off waits until X is pressed again. */
   live_voice_text: boolean;
+  /** Keep a record of recent games, Steam pages, downloads and device state for the agent. */
+  record_activity: boolean;
+  /** Shipped skills the player turned off in Settings > Skills. */
+  disabled_skills: string[];
+  /** The DeepSeek model new chats start with. */
+  model: Model;
+  /** Show a toast when a reply is done while the panel is closed. */
+  notify_on_reply: boolean;
 }
+
+export type Model = "deepseek-flash" | "deepseek-v4-pro";
+
+/** Mirrors agent_context.list_skills(): a shipped skill or one added on the device. */
+export interface SkillInfo {
+  id: string;
+  name: string;
+  description: string;
+  source: "bundled" | "user";
+  enabled: boolean;
+}
+export const skillsList = callable<[], SkillInfo[]>("skills_list");
+export const skillsSetEnabled = callable<[id: string, source: string, enabled: boolean], SkillInfo[]>("skills_set_enabled");
+export const skillsDelete = callable<[id: string], SkillInfo[]>("skills_delete");
 
 export const getStatus = callable<[], RuntimeStatus>("get_status");
 export const startInstall = callable<[], InstallState>("start_install");
@@ -56,6 +78,9 @@ export const keyHandoffStart = callable<[language: string], KeyHandoffState>("ke
 export const keyHandoffState = callable<[], KeyHandoffState>("key_handoff_state");
 export const keyHandoffStop = callable<[], void>("key_handoff_stop");
 export const getSettings = callable<[], Settings>("get_settings");
+/** The installed test build whose notice is still to be shown, or "" (also for a release). */
+export const testNotice = callable<[], string>("test_notice");
+export const acknowledgeTestNotice = callable<[], void>("acknowledge_test_notice");
 export const saveSettings = callable<[changes: Partial<Settings>], Settings>("save_settings");
 
 /** Chat RPCs answer `{ok, value}` or a refusal the frontend translates. */
@@ -94,6 +119,8 @@ export const chatPrepare = callable<[sessionId: string], ChatResult<null>>("chat
 export const chatSend = callable<[sessionId: string, text: string, files: string[]], ChatResult<{ version: number }>>("chat_send");
 export const chatUpdate = callable<[sessionId: string, changes: { title?: string; starred?: boolean; archived?: boolean }], ChatResult<ChatMeta>>("chat_update");
 export const chatDelete = callable<[sessionId: string], ChatResult<null>>("chat_delete");
+/** The panel closed: stops dsh now, or after the running turn, to free its memory. */
+export const chatRelease = callable<[], ChatResult<null>>("chat_release");
 export const chatCancel = callable<[sessionId: string], ChatResult<null>>("chat_cancel");
 export const chatAnswer = callable<[sessionId: string, requestId: string, allow: boolean], ChatResult<null>>("chat_answer");
 
@@ -112,7 +139,8 @@ export const voiceInstallStart = callable<[], InstallState>("voice_install_start
 export const voiceInstallCancel = callable<[], void>("voice_install_cancel");
 export const voiceInstallState = callable<[], InstallState>("voice_install_state");
 /** Voice RPCs answer like the chat ones; `error` is a VoiceError code. */
-export const voiceStart = callable<[], ChatResult<null>>("voice_start");
+/** `language` is a SenseVoice language code ("zh", "en", "auto"...): what the player is expected to speak. */
+export const voiceStart = callable<[language: string], ChatResult<null>>("voice_start");
 /** Ends the recording and resolves to what was said ("" for silence). */
 export const voiceStop = callable<[], ChatResult<string>>("voice_stop");
 /** What has been said so far, while still recording ("" before any speech). */

@@ -172,6 +172,16 @@ class RecorderTest(unittest.TestCase):
         self.assertEqual(self.commands[0][:7], ["/usr/bin/pw-record", "--rate", "16000", "--channels", "1", "--format", "s16"])
         self.assertEqual(Path(self.commands[1][0]).parts[-2:], ("bin", "recognize"))
         self.assertFalse(recorder.wav.exists())
+        self.assertIn("--sense-voice-language=auto", self.commands[1])
+
+    def test_recognition_expects_the_language_it_was_started_with(self):
+        recorder = self.recorder()
+        recorder.start("zh")
+        recorder.stop()
+        self.assertIn("--sense-voice-language=zh", self.commands[1])
+        recorder.start("klingon")
+        recorder.stop()
+        self.assertIn("--sense-voice-language=auto", self.commands[3])
 
     def test_no_audio_is_a_record_error(self):
         self.frames = 0

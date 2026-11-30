@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import agent_context
 import api_key
 import chat
 import paths
@@ -67,7 +68,7 @@ class ChatTest(unittest.TestCase):
                 runtime.write_marker(root, MANIFEST["assets"][key]["sha256"], MANIFEST["dsh"])
         FakeDsh.instances = []
         self.chats_dir = Path(tempfile.mkdtemp())
-        self.service = chat.ChatService(FakeDsh, self.chats_dir)
+        self.service = chat.ChatService(FakeDsh, self.chats_dir, release_delay=0.05)
 
     def start_chat(self):
         return self.service.new()["id"]
@@ -168,6 +169,59 @@ class ChatTest(unittest.TestCase):
             thread.join(2)
         self.assertFalse(dsh.alive)
 
+    def join_release(self):
+        for thread in [t for t in __import__("threading").enumerate() if t.name == "dsh-release"]:
+            thread.join(2)
+
+    def test_closing_the_panel_stops_dsh_and_the_next_message_resumes_the_chat(self):
+        session = self.start_chat()
+        first = FakeDsh.instances[-1]
+        self.service.release()
+        self.assertTrue(first.alive)
+        self.join_release()
+        self.assertFalse(first.alive)
+        self.service.send(session, "again")
+        methods = [method for method, _, _ in FakeDsh.instances[-1].requests]
+        self.assertIsNot(FakeDsh.instances[-1], first)
+        self.assertEqual(methods, ["session/resume", "session/prompt"])
+
+    def test_closing_the_panel_during_a_reply_stops_dsh_after_it(self):
+        session = self.start_chat()
+        self.service.send(session, "hello")
+        dsh = FakeDsh.instances[-1]
+        self.service.release()
+        self.assertTrue(dsh.alive)
+        dsh.prompt().set_result({"stopReason": "end_turn"})
+        self.join_release()
+        self.assertFalse(dsh.alive)
+
+    def test_a_finished_reply_is_announced(self):
+        heard = []
+        self.service._on_reply = lambda title, reply, failed: heard.append((reply, failed))
+        session = self.start_chat()
+        self.service.send(session, "hello")
+        FakeDsh.instances[-1].prompt().set_result({"stopReason": "end_turn"})
+        self.assertEqual(heard, [("", False)])
+        self.assertFalse(plugin_settings.load()["notify_on_reply"])
+
+    def test_reopening_the_panel_within_the_minute_keeps_dsh(self):
+        session = self.start_chat()
+        dsh = FakeDsh.instances[-1]
+        self.service.release()
+        self.service.prepare(session)
+        self.join_release()
+        self.assertTrue(dsh.alive)
+
+    def test_reopening_the_panel_during_a_reply_keeps_dsh(self):
+        session = self.start_chat()
+        self.service.send(session, "hello")
+        dsh = FakeDsh.instances[-1]
+        self.service.release()
+        self.service.prepare(session)
+        dsh.prompt().set_result({"stopReason": "end_turn"})
+        self.join_release()
+        self.assertTrue(dsh.alive)
+
     def test_attached_files_go_to_dsh_as_links(self):
         session = self.start_chat()
         self.service.send(session, "", ["/home/deck/notes.txt"])
@@ -181,6 +235,47 @@ class ChatTest(unittest.TestCase):
         self.assertIn("defaultPreset: danger-full-access", patch)
         self.assertIn("danger-full-access: {sandbox: danger-full-access, approval: never}", patch)
         self.assertIn("- id: session-log-deepseek\n  disabled: true", patch)
+        self.assertIn('- id: system-prompt\n  config:\n    personaPrefix: "You are DeckyDSH', patch)
+
+    def test_new_chats_use_the_model_chosen_in_settings_flash_by_default(self):
+        self.assertIn("    model: deepseek-flash\n", chat.profile_patch(dict(plugin_settings.DEFAULTS)))
+        self.assertIn("    model: deepseek-v4-pro\n", chat.profile_patch(dict(plugin_settings.DEFAULTS, model="deepseek-v4-pro")))
+        self.assertIn("    model: deepseek-flash\n", chat.profile_patch(dict(plugin_settings.DEFAULTS, model="gpt")))
+        with self.assertRaises(ValueError):
+            plugin_settings.save({"model": "gpt"})
+
+    def test_dsh_starts_with_the_skills_and_device_instructions(self):
+        self.start_chat()
+        dsh = FakeDsh.instances[-1]
+        self.assertEqual(dsh.env["DSH_BUNDLED_SKILL_DIR"], str(agent_context.ACTIVE_SKILLS_DIR))
+        self.assertTrue((agent_context.ACTIVE_SKILLS_DIR / "steam" / "SKILL.md").is_file())
+        workspace = plugin_settings.load()["workspace"]
+        self.assertEqual(dsh.env["DSH_SCREENSHOT_DIR"], str(Path(workspace) / "screenshots"))
+        self.assertEqual(dsh.env["DSH_ACTIVITY_DIR"], str(paths.ACTIVITY_DIR))
+        instructions = agent_context.INSTRUCTIONS_FILE.read_text(encoding="utf-8")
+        self.assertIn("`steam`", instructions)
+        self.assertIn(plugin_settings.load()["workspace"], instructions)
+        self.assertNotIn("{device}", instructions)
+
+    def test_skills_turned_off_in_settings_are_not_given_to_dsh(self):
+        plugin_settings.save({"disabled_skills": ["steam", "game-tweaks"]})
+        self.start_chat()
+        active = sorted(p.name for p in agent_context.ACTIVE_SKILLS_DIR.iterdir())
+        self.assertNotIn("steam", active)
+        self.assertIn("game-files", active)
+        instructions = agent_context.INSTRUCTIONS_FILE.read_text(encoding="utf-8")
+        self.assertNotIn("- `game-tweaks`:", instructions)
+        self.assertIn("- `game-files`:", instructions)
+
+    def test_every_chat_starts_in_caveman_mode_until_the_skill_is_turned_off(self):
+        self.start_chat()
+        self.assertIn("Caveman mode is on for every chat", agent_context.INSTRUCTIONS_FILE.read_text(encoding="utf-8"))
+        plugin_settings.save({"disabled_skills": ["caveman"]})
+        self.service.stop()
+        self.start_chat()
+        instructions = agent_context.INSTRUCTIONS_FILE.read_text(encoding="utf-8")
+        self.assertNotIn("Caveman mode", instructions)
+        self.assertNotIn("{style}", instructions)
 
 
 if __name__ == "__main__":

@@ -44,6 +44,13 @@ def dsh_environment() -> dict:
     """The environment every dsh the plugin starts runs with."""
     env = {key: value for key, value in os.environ.items() if key in ("PATH", "LANG", "LC_ALL", "TZ")}
     env.update({"HOME": str(paths.USER_HOME), "DSH_HOME": str(paths.DSH_HOME)})
+    # Decky starts plugins from a system service, without the user session's runtime
+    # folder. Audio (wpctl), user Flatpaks, `systemctl --user` and `gio` need it.
+    runtime_dir = Path(f"/run/user/{os.getuid()}") if hasattr(os, "getuid") else None
+    if runtime_dir is not None and runtime_dir.is_dir():
+        env["XDG_RUNTIME_DIR"] = str(runtime_dir)
+        if (runtime_dir / "bus").exists():
+            env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={runtime_dir / 'bus'}"
     return env
 
 
@@ -141,7 +148,7 @@ class Installer:
     def _download(self, asset: dict) -> Path:
         """Fetch the wheel into DOWNLOAD_DIR, continuing a partial file where the server allows it."""
         self._set(done=0, total=asset["size"])
-        return download([asset["url"]], paths.DOWNLOAD_DIR / asset["file"], asset["size"], self._open,
+        return download(asset["urls"], paths.DOWNLOAD_DIR / asset["file"], asset["size"], self._open,
                         self._cancel, lambda done: self._set(done=done))
 
 

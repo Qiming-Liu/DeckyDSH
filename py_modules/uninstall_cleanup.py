@@ -4,7 +4,7 @@ Decky stops a plugin the same way for an uninstall and for installing over it (a
 reinstall first uninstalls the old copy), and this plugin exits on SIGTERM before
 Decky's _uninstall hook can run. So every stop leaves a small detached shell behind
 that waits, then looks at the plugin folder: a reinstall has put it back by then, an
-uninstall has not. Only then are the downloads deleted. The API key (DSH_HOME/.env),
+uninstall has not. Only then are the downloads and the activity record deleted. The API key (DSH_HOME/.env),
 settings and logs stay, so installing again needs no new key.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ def command(plugin_dir: Path, targets: list[Path], delay: float = DELAY, shell: 
 
 
 def downloads() -> list[Path]:
-    return [paths.RUNTIME_DIR, paths.VOICE_DIR]
+    return [paths.RUNTIME_DIR, paths.VOICE_DIR, paths.ACTIVITY_DIR]
 
 
 def schedule(plugin_dir: Path = paths.PLUGIN_DIR, targets: list[Path] | None = None, delay: float = DELAY,

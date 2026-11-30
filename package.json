@@ -1,6 +1,6 @@
 {
   "name": "decky-dsh",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Decky Loader plugin that runs the DeepSeek Harness (dsh) agent on SteamOS handhelds.",
   "type": "module",
   "scripts": {
@@ -14,7 +14,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://gitlab.com/alan-liu/DeckyDSH.git"
+    "url": "git+https://github.com/Qiming-Liu/DeckyDSH.git"
   },
   "keywords": [
     "decky",
@@ -25,9 +25,9 @@
   ],
   "author": "Qiming-Liu",
   "bugs": {
-    "url": "https://gitlab.com/alan-liu/DeckyDSH/-/issues"
+    "url": "https://github.com/Qiming-Liu/DeckyDSH/issues"
   },
-  "homepage": "https://gitlab.com/alan-liu/DeckyDSH#readme",
+  "homepage": "https://github.com/Qiming-Liu/DeckyDSH#readme",
   "devDependencies": {
     "@decky/rollup": "^1.0.2",
     "@decky/ui": "^4.11.0",

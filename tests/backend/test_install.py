@@ -4,6 +4,7 @@ import json
 import shutil
 import tempfile
 import unittest
+import unittest.mock
 import urllib.error
 import zipfile
 from pathlib import Path
@@ -51,7 +52,7 @@ class InstallTest(unittest.TestCase):
     def manifest(self, wheel=None):
         wheel = wheel or self.wheel
         return {"dsh": "0.2.2-rc.2", "glibc": "2.28", "assets": {"linux-x64": {
-            "file": "runtime.whl", "url": "https://example.test/runtime.whl", "size": len(wheel),
+            "file": "runtime.whl", "urls": ["https://example.test/runtime.whl"], "size": len(wheel),
             "sha256": hashlib.sha256(wheel).hexdigest()}}}
 
     def opener(self, served=None):
@@ -88,6 +89,20 @@ class InstallTest(unittest.TestCase):
         (paths.DOWNLOAD_DIR / "runtime.whl.part").write_bytes(self.wheel[:100])
         self.assertEqual(self.install()["phase"], "done")
         self.assertEqual(self.requests, ["bytes=100-"])
+
+    def test_unreachable_source_falls_back_to_the_next_mirror(self):
+        manifest = self.manifest()
+        manifest["assets"]["linux-x64"]["urls"] = ["https://blocked.test/runtime.whl", "https://mirror.test/runtime.whl"]
+        served = self.opener()
+        tried = []
+
+        def open_url(request, timeout):
+            tried.append(request.full_url)
+            if request.full_url.startswith("https://blocked.test/"):
+                raise urllib.error.URLError("unreachable")
+            return served(request, timeout)
+        self.assertEqual(self.install(manifest, open_url)["phase"], "done")
+        self.assertEqual(tried, manifest["assets"]["linux-x64"]["urls"])
 
     def test_network_failure_is_reported(self):
         def fail(request, timeout):
@@ -156,3 +171,18 @@ class SettingsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DshEnvironmentTest(unittest.TestCase):
+    def test_dsh_gets_the_user_session_runtime_folder(self):
+        runtime_dir = Path(tempfile.mkdtemp())
+        (runtime_dir / "bus").touch()
+        real_path = installer.Path
+
+        def fake_path(value, *rest):
+            return runtime_dir if str(value) == "/run/user/1000" else real_path(value, *rest)
+        with unittest.mock.patch.object(installer.os, "getuid", create=True, return_value=1000), \
+                unittest.mock.patch.object(installer, "Path", side_effect=fake_path):
+            env = installer.dsh_environment()
+        self.assertEqual(env["XDG_RUNTIME_DIR"], str(runtime_dir))
+        self.assertEqual(env["DBUS_SESSION_BUS_ADDRESS"], f"unix:path={runtime_dir / 'bus'}")

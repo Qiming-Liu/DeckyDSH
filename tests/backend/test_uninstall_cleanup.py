@@ -25,7 +25,7 @@ class UninstallCleanupTest(unittest.TestCase):
         subprocess.run(argv, check=True, timeout=10)
 
     def test_only_the_downloads_are_cleaned_never_the_key(self):
-        self.assertEqual(uninstall_cleanup.downloads(), [paths.RUNTIME_DIR, paths.VOICE_DIR])
+        self.assertEqual(uninstall_cleanup.downloads(), [paths.RUNTIME_DIR, paths.VOICE_DIR, paths.ACTIVITY_DIR])
         self.assertNotIn(paths.DSH_HOME, uninstall_cleanup.downloads())
 
     @unittest.skipUnless(SH, "needs a POSIX shell")

@@ -10,8 +10,12 @@ import paths
 # dsh permission presets a new session may start with. "auto" (model-reviewed
 # actions) needs Harness's experimental Auto review and is offered later.
 PERMISSIONS = ("workspace-write", "danger-full-access")
+# DeepSeek models new chats may use. Flash is the default: it reads images, so the agent
+# can look at screenshots, and costs less; Pro reasons better at a higher price.
+MODELS = ("deepseek-flash", "deepseek-v4-pro")
 DEFAULTS = {"default_permission": "workspace-write", "workspace": str(paths.DEFAULT_WORKSPACE),
-            "risk_accepted": False, "live_voice_text": True}
+            "risk_accepted": False, "live_voice_text": True, "record_activity": True,
+            "disabled_skills": [], "model": MODELS[0], "notify_on_reply": False}
 
 
 def load(path: Path | None = None) -> dict:
@@ -24,6 +28,10 @@ def load(path: Path | None = None) -> dict:
         values.update({key: stored[key] for key in DEFAULTS if key in stored})
     if values["workspace"] == str(paths.OLD_DEFAULT_WORKSPACE):
         values["workspace"] = DEFAULTS["workspace"]
+    skills = values["disabled_skills"]
+    values["disabled_skills"] = [s for s in skills if isinstance(s, str)] if isinstance(skills, list) else []
+    if values["model"] not in MODELS:
+        values["model"] = MODELS[0]
     return values
 
 
@@ -36,11 +44,17 @@ def save(changes: dict, path: Path | None = None) -> dict:
         values[key] = value
     if values["default_permission"] not in PERMISSIONS:
         raise ValueError("unknown permission preset")
+    if values["model"] not in MODELS:
+        raise ValueError("unknown model")
     if values["default_permission"] == "danger-full-access" and not values["risk_accepted"]:
         raise ValueError("full access needs the risk confirmation")
     if not isinstance(values["workspace"], str) or not os.path.isabs(values["workspace"]):
         raise ValueError("workspace must be an absolute path")
-    for key in ("risk_accepted", "live_voice_text"):
+    skills = values["disabled_skills"]
+    if not isinstance(skills, list) or not all(isinstance(s, str) and 0 < len(s) <= 64 for s in skills):
+        raise ValueError("disabled_skills must be a list of skill names")
+    values["disabled_skills"] = sorted(set(skills))
+    for key in ("risk_accepted", "live_voice_text", "record_activity", "notify_on_reply"):
         values[key] = bool(values[key])
     target = path or paths.SETTINGS_FILE
     target.parent.mkdir(parents=True, exist_ok=True)

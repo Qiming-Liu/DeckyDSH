@@ -28,7 +28,8 @@ five minutes, mostly downloading:
 1. **Check device**: the CPU and system libraries the runtime needs.
 2. **Download runtime**: the official single-file `dsh`, with its own Node.js. It goes
    in the plugin's data folder: no `sudo`, no system changes, and your own `~/.dsh` is
-   left alone. The download is checked against a pinned SHA-256 and resumes where it
+   left alone. The download comes from PyPI, or from the Tsinghua or Aliyun mirror when
+   PyPI can't be reached. It is checked against a pinned SHA-256 and resumes where it
    stopped.
 3. **API key**: checked against DeepSeek and stored on this device only.
 4. **Safety**: how new chats approve the commands dsh wants to run, and the workspace
@@ -36,7 +37,20 @@ five minutes, mostly downloading:
 
 ## Using the plugin
 
-The Quick Access panel is a chat with dsh.
+The Quick Access panel is a chat with dsh. It knows it runs on your handheld: it can
+see which game is running, look at a screenshot of your screen and use Steam's own
+menus and settings for you, and it comes with
+skills for your Steam library and non-Steam game folders, the SD card, saves
+(back up, restore, move to the right place), changing things inside single-player
+games after researching how (max HP, gold, FPS, mods), fixing games that will not
+run, storage, system health, volume, Bluetooth, Wi-Fi and apps. Ask in your own
+words, for example "what is this error?", "back up my Hades saves" or "how do I
+raise my max HP?". It asks before deleting anything or interrupting a game.
+Screenshots are saved on the device; one is sent to DeepSeek only when the agent looks at it.
+With **Remember what I do** on (Settings, on by default), the plugin keeps the last few days
+of games started and stopped, Steam pages and dialogs, downloads, battery and heat in
+`~/homebrew/data/DeckyDSH/activity`, so the agent knows what just happened. It reads one
+category when a question needs it; turning the setting off deletes the record.
 
 - **Talk**: press **X**, speak, press **X** again. Speech recognition runs on the
   device (SenseVoice Small, about 266 MB, downloaded once in **Settings**). Recordings
@@ -47,7 +61,9 @@ The Quick Access panel is a chat with dsh.
   approvals** runs every command without asking; each chat can switch.
 - **Chats**: **Y** starts a new chat or stops a running one. The chat menu lists earlier
   chats and can rename, star, archive or delete them. Files can be attached to a message.
-- **Settings**: input, approval default, API key and runtime. The **About** tab has the
+- **Settings**: input, approval default, model (V4.1 Flash by default: it can look at
+  screenshots and costs less; V4 Pro reasons better), API key and runtime. The **Skills** tab turns
+  each skill on or off and deletes skills added on the device. The **About** tab has the
   version, a feedback QR code, recommended plugins and the plugin's log (export it and
   attach the file when reporting a problem).
 

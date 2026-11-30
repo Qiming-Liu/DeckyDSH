@@ -27,6 +27,9 @@ def stage(destination: Path) -> None:
     (destination / "plugin.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     shutil.copytree(ROOT / "py_modules", destination / "py_modules",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    # What dsh reads about the handheld: skills and the instructions template.
+    for name in ("skills", "agent"):
+        shutil.copytree(ROOT / name, destination / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     (destination / "runtime").mkdir()
     for name in ("manifest.json", "voice.json"):
         shutil.copy2(ROOT / "runtime" / name, destination / "runtime" / name)

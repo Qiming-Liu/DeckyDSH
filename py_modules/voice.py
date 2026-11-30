@@ -97,10 +97,15 @@ def status(manifest: dict | None = None, machine: str | None = None) -> dict:
     }
 
 
-def model_args(manifest: dict) -> list[str]:
+# Languages SenseVoice can be told to expect; "auto" lets it guess for each segment.
+LANGUAGES = ("auto", "zh", "en", "ja", "ko", "yue")
+
+
+def model_args(manifest: dict, language: str = "auto") -> list[str]:
     files = {name: str(models_dir() / model["file"]) for name, model in manifest["models"].items()}
     return [f"--silero-vad-model={files['vad']}", f"--tokens={files['tokens']}",
-            f"--sense-voice-model={files['model']}", "--sense-voice-use-itn=1", f"--num-threads={THREADS}"]
+            f"--sense-voice-model={files['model']}", "--sense-voice-use-itn=1",
+            f"--sense-voice-language={language if language in LANGUAGES else 'auto'}", f"--num-threads={THREADS}"]
 
 
 def environment() -> dict:
@@ -131,9 +136,10 @@ def parse_output(stdout: str) -> str:
     return join_segments([match.group(1) for line in stdout.splitlines() if (match := SEGMENT.match(line))])
 
 
-def transcribe(manifest: dict, wav: Path, run=subprocess.run, timeout: float = TRANSCRIBE_TIMEOUT) -> str:
+def transcribe(manifest: dict, wav: Path, run=subprocess.run, timeout: float = TRANSCRIBE_TIMEOUT,
+               language: str = "auto") -> str:
     try:
-        result = run([str(binary(manifest)), *model_args(manifest), str(wav)], env=environment(),
+        result = run([str(binary(manifest)), *model_args(manifest, language), str(wav)], env=environment(),
                      cwd=paths.VOICE_DIR, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as error:
         raise VoiceError("transcribe", "speech recognition timed out") from error
@@ -285,6 +291,7 @@ class Recorder:
     def __init__(self, manifest: dict | None = None, popen=subprocess.Popen, run=subprocess.run,
                  which=shutil.which, platform: str | None = None):
         self._manifest = manifest
+        self._language = "auto"
         self._popen = popen
         self._run = run
         self._which = which
@@ -306,7 +313,9 @@ class Recorder:
         with self._lock:
             return self._process is not None
 
-    def start(self) -> None:
+    def start(self, language: str = "auto") -> None:
+        """Record from the microphone; `language` is what the player is expected to speak."""
+        self._language = language if language in LANGUAGES else "auto"
         manifest = self.manifest()
         if not is_installed(manifest, self._platform or runtime.platform_key()):
             raise VoiceError("not_installed")
@@ -361,7 +370,7 @@ class Recorder:
             if not self._has_audio():
                 detail = stderr.decode(errors="replace").strip()[-300:] if isinstance(stderr, bytes) else str(stderr or "")
                 raise VoiceError("record", detail or "no audio was recorded")
-            return transcribe(self.manifest(), self.wav, self._run)
+            return transcribe(self.manifest(), self.wav, self._run, language=self._language)
         finally:
             self.wav.unlink(missing_ok=True)
 
@@ -378,7 +387,7 @@ class Recorder:
         try:
             if not copy_recorded(self.wav, snapshot):
                 return ""
-            return transcribe(self.manifest(), snapshot, self._run)
+            return transcribe(self.manifest(), snapshot, self._run, language=self._language)
         finally:
             snapshot.unlink(missing_ok=True)
 

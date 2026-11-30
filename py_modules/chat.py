@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import acp
+import agent_context
 import api_key
 import installer
 import paths
@@ -45,13 +46,19 @@ class ChatError(Exception):
 
 
 def profile_patch(values: dict) -> str:
-    """The overlay every dsh the plugin starts runs with: the user's approval default, and
-    dsh's session-log upload to DeepSeek switched off; the plugin never sends it."""
+    """The overlay every dsh the plugin starts runs with: the handheld persona, the user's
+    approval default, and dsh's session-log upload to DeepSeek switched off; the plugin
+    never sends it."""
     lines = ["- id: permission", "  config:", "    presets:"]
     for name, (sandbox, approval) in PRESETS.items():
         lines.append(f"      {name}: {{sandbox: {sandbox}, approval: {approval}}}")
     lines.append(f"    defaultPreset: {values['default_permission']}")
     lines += ["- id: session-log-deepseek", "  disabled: true"]
+    # A JSON string is a valid YAML scalar, so the persona needs no YAML quoting rules.
+    lines += ["- id: system-prompt", "  config:", f"    personaPrefix: {json.dumps(agent_context.PERSONA)}"]
+    # The model new chats start with, from Settings (V4.1-Flash, which reads images, by default).
+    model = values.get("model") if values.get("model") in plugin_settings.MODELS else plugin_settings.MODELS[0]
+    lines += ["- id: acp", "  config:", "    provider: deepseek-official", f"    model: {model}"]
     return "\n".join(lines) + "\n"
 
 
@@ -103,9 +110,19 @@ class Chat:
         self.meta["updated"] = time.time()
 
 
+# How long dsh stays up once the panel is closed and the agent has finished, in case
+# the player comes back; any turn still running or waiting for an approval comes first.
+RELEASE_DELAY = 60.0
+
+
 class ChatService:
-    def __init__(self, spawn=acp.AcpProcess, chats_dir: Path = CHATS_DIR):
+    def __init__(self, spawn=acp.AcpProcess, chats_dir: Path = CHATS_DIR, release_delay: float = RELEASE_DELAY,
+                 on_reply=None):
         self._spawn = spawn
+        # Told when a turn ends: (chat title, the reply's text, whether it failed).
+        self._on_reply = on_reply
+        self._release_delay = release_delay
+        self._release_timer: threading.Timer | None = None
         self._dir = chats_dir
         # _lock guards the chats; it is never held while waiting on dsh, because
         # dsh's replies and updates arrive on a reader thread that needs it.
@@ -116,6 +133,8 @@ class ChatService:
         self._process: acp.AcpProcess | None = None
         self._preset = plugin_settings.load()["default_permission"]
         self._live: set[str] = set()
+        # Set while the panel is closed: dsh stops RELEASE_DELAY after the last turn ends.
+        self._release_pending = False
         self._chats: dict[str, Chat] = {}
         self._load_index()
 
@@ -163,7 +182,14 @@ class ChatService:
         self._preset = values["default_permission"]
         paths.DATA_DIR.mkdir(parents=True, exist_ok=True)
         PATCH_FILE.write_text(profile_patch(values), encoding="utf-8")
+        # Device facts and skill list for this start; a failure here must not stop the chat.
+        try:
+            agent_context.write_instructions(values["workspace"], values["disabled_skills"])
+        except OSError as error:
+            import decky
+            decky.logger.warning("could not write dsh instructions: %s", error)
         env = installer.dsh_environment()
+        env.update(agent_context.environment(values["workspace"]))
         stored = api_key.read()
         if stored:
             env[api_key.ENV_NAME] = stored
@@ -186,8 +212,46 @@ class ChatService:
                 self._process.stop()
                 self._process = None
 
+    def release(self) -> None:
+        """The panel closed: stop dsh, which holds hundreds of MB while idle, a minute
+        after the agent has finished. A running turn, or one waiting for an approval,
+        counts as active, so the minute starts when it ends. The next request starts
+        dsh again and resumes the chat."""
+        with self._lock:
+            self._release_pending = True
+            if not any(c.busy for c in self._chats.values()):
+                self._arm_release()
+
+    def _arm_release(self) -> None:
+        """Start (or restart) the countdown to stopping dsh. Called with the lock held."""
+        if self._release_timer is not None:
+            self._release_timer.cancel()
+        timer = threading.Timer(self._release_delay, self._release_now)
+        timer.name = "dsh-release"
+        timer.daemon = True
+        self._release_timer = timer
+        timer.start()
+
+    def _keep(self) -> None:
+        """The panel opened or a message was sent: dsh stays. Called with the lock held."""
+        self._release_pending = False
+        if self._release_timer is not None:
+            self._release_timer.cancel()
+            self._release_timer = None
+
+    def _release_now(self) -> None:
+        with self._lock:
+            if not self._release_pending or any(c.busy for c in self._chats.values()):
+                return
+            self._release_pending = False
+            self._release_timer = None
+            process, self._process = self._process, None
+        if process is not None:
+            process.stop()
+
     def stop(self, timeout: float = 1.0) -> None:
         with self._lock:
+            self._keep()
             process, self._process = self._process, None
         if process is not None:
             process.stop(timeout)
@@ -249,6 +313,7 @@ class ChatService:
         """Start dsh and load the shown chat ahead of time, so sending it needs no wait."""
         with self._lock:
             chat = self._chat(session_id)
+            self._keep()
             if chat.busy:
                 return
         self._ensure_live(session_id, chat)
@@ -262,6 +327,7 @@ class ChatService:
             chat = self._chat(session_id)
             if chat.busy:
                 raise ChatError("busy")
+            self._keep()
             chat.busy = True  # Held while dsh starts or resumes, so a second send is refused.
         try:
             process = self._ensure_live(session_id, chat)
@@ -355,6 +421,8 @@ class ChatService:
                 return
             chat.busy = False
             items = self._items(chat)
+            reply = next((item.get("text", "") for item in reversed(items) if item.get("kind") == "assistant"), "")
+            title = chat.meta.get("title", "")
             error = future.exception()
             if error is not None:
                 items.append({"kind": "notice", "code": "error", "text": str(error)[:TEXT_LIMIT]})
@@ -367,10 +435,18 @@ class ChatService:
                     item["state"] = "cancelled"
             chat.changed()
             self._save(chat)
-            restart = chat.restart_after and not any(c.busy for c in self._chats.values())
+            idle = not any(c.busy for c in self._chats.values())
+            restart = chat.restart_after and idle and not self._release_pending
+            if self._release_pending and idle:
+                self._arm_release()
             chat.restart_after = False
         if restart:
             threading.Thread(target=self.restart, name="dsh-restart", daemon=True).start()
+        if self._on_reply is not None:
+            try:
+                self._on_reply(title, reply, error is not None)
+            except Exception:  # noqa: BLE001  A failed notification must not break the chat.
+                pass
 
     def _on_notification(self, method: str, params: dict) -> None:
         if method != "session/update":

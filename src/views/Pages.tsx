@@ -1,18 +1,19 @@
 import { Focusable, ModalRoot, Navigation, showModal, SidebarNavigation, Toggle } from "@decky/ui";
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { AUTHOR_AVATAR } from "../data/avatar";
-import { getSettings, getStatus, Permission, RuntimeStatus, saveSettings, Settings } from "../utils/backend";
+import { getSettings, getStatus, Model, Permission, RuntimeStatus, saveSettings, Settings } from "../utils/backend";
 import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
 import { readmeUrl } from "../utils/readme";
 import { openSetupFromStart, SETUP_ROUTE } from "../utils/routes";
 import { colors, FOCUS_CSS, FOOTER, mono, PAGE_CSS, STATUS_BAR } from "../utils/theme";
 import {
-  BanIcon, BilibiliIcon, ChevronRightIcon, FolderIcon, GithubIcon, HandIcon, InfoIcon,
-  PluginMark, RestartIcon, ShieldIcon, SlidersIcon, WaveIcon,
+  BanIcon, BellIcon, BilibiliIcon, ChevronRightIcon, ChipIcon, ClockIcon, FolderIcon, GithubIcon, HandIcon, InfoIcon,
+  PluginMark, PuzzleIcon, RestartIcon, ShieldIcon, SlidersIcon, WaveIcon,
 } from "./icons";
 import { CREAMDECK_LOGO, GCM_LOGO } from "../data/recommended";
 import LogPanel from "./LogPanel";
 import QrCode from "./QrCode";
+import SkillsPage from "./SkillsPage";
 import { Button, IconButton, Row, RowGroup, SectionTitle } from "./shell";
 
 type T = ReturnType<typeof useT>;
@@ -72,6 +73,7 @@ export function SettingsPage() {
     <SidebarNavigation title={title as unknown as string} showTitle pages={[
       { identifier: "general", title: t("settingsGeneral"), hideTitle: true, icon: <SlidersIcon />,
         content: settings ? <General t={t} settings={settings} onChange={change} /> : null },
+      { identifier: "skills", title: t("settingsSkills"), hideTitle: true, icon: <PuzzleIcon />, content: <SkillsPage t={t} /> },
       { identifier: "about", title: t("settingsAbout"), hideTitle: true, icon: <InfoIcon />, content: <About t={t} status={status} /> },
     ]} />
   </div>;
@@ -91,6 +93,9 @@ function General({ t, settings, onChange }: { t: T; settings: Settings; onChange
       <Row icon={<WaveIcon />} title={t("settingLiveVoice")} description={t("settingLiveVoiceDesc")}>
         <Toggle value={settings.live_voice_text} onChange={value => onChange({ live_voice_text: value })} />
       </Row>
+      <Row icon={<BellIcon />} title={t("settingNotifyReply")} description={t("settingNotifyReplyDesc")}>
+        <Toggle value={settings.notify_on_reply} onChange={value => onChange({ notify_on_reply: value })} />
+      </Row>
     </RowGroup>
 
     <SectionTitle>{t("sectionApproval")}</SectionTitle>
@@ -101,6 +106,16 @@ function General({ t, settings, onChange }: { t: T; settings: Settings; onChange
       </Row>
     </RowGroup>
 
+    <SectionTitle>{t("sectionModel")}</SectionTitle>
+    <RowGroup>
+      <Row icon={<ChipIcon />} title={t("settingModel")} description={t("settingModelDesc")}>
+        {(["deepseek-flash", "deepseek-v4-pro"] as Model[]).map(model =>
+          <Button key={model} selected={settings.model === model} onClick={() => onChange({ model })}>
+            {t(model === "deepseek-flash" ? "modelFlash" : "modelPro")}
+          </Button>)}
+      </Row>
+    </RowGroup>
+
     <SectionTitle>{t("sectionData")}</SectionTitle>
     <RowGroup>
       {/* The key, runtime and speech recognition are all changed by going through setup again. */}
@@ -108,6 +123,9 @@ function General({ t, settings, onChange }: { t: T; settings: Settings; onChange
         <Button onClick={openSetupFromStart}>{t("settingSetupOpen")}</Button>
       </Row>
       <Row icon={<FolderIcon />} title={t("workspace")} description={<span style={mono}>{settings.workspace}</span>} />
+      <Row icon={<ClockIcon />} title={t("settingActivity")} description={t("settingActivityDesc")}>
+        <Toggle value={settings.record_activity} onChange={value => onChange({ record_activity: value })} />
+      </Row>
     </RowGroup>
   </div>;
 }
