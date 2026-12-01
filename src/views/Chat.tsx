@@ -443,7 +443,7 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
         <div style={{ flex: 1, minWidth: 0 }}>
           <TextField {...{ placeholder: t("chatPlaceholder") }} value={draft} onChange={event => setDraft(event.currentTarget.value)} />
         </div>
-        <RoundButton label={t("chatSend")} background={colors.soft} color="#0e141b" size={36}
+        <RoundButton label={t("chatSend")} background={colors.soft} color="#0e141b" size={28}
           disabled={sending !== null || (!draft.trim() && !files.length)}
           onClick={() => { const text = draft.trim(); setDraft(""); void send(text); }}>
           <path d="M12 19V5M6 11l6-6 6 6" />
@@ -475,10 +475,12 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
             ? <div role="status" style={{ flex: 1, minWidth: 0, height: 40, boxSizing: "border-box", borderRadius: 20, background: "rgba(255,255,255,.06)", padding: "0 5px 0 12px", display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: colors.muted }}>
             <span style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{pending ? t("chatWaiting") : t("chatRunning")} · <Elapsed since={busySince} /></span>
             {!pending && <span style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 3, fontSize: 11, color: colors.soft }}><Glyph letter="Y" /> {t("chatAddMore")}</span>}
-            {!pending && <span style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 3, fontSize: 11, color: colors.soft }}><Glyph letter="X" /> {t("chatStop")}</span>}
-            <RoundButton label={t("chatStop")} background={colors.danger} color={colors.text} size={30} onClick={stop}>
-              <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" />
-            </RoundButton>
+            {/* One red button is both the X hint and the stop control; while an approval waits, X answers it instead. */}
+            <DialogButton className="dsh-pill" aria-label={t("chatStop")} onClick={stop}
+              style={{ flex: "0 0 auto", width: "auto", minWidth: 0, height: 30, padding: "0 10px 0 6px", borderRadius: 15, background: colors.danger, color: colors.text, fontSize: 12, fontWeight: 700, display: "flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}>
+              {pending ? <Icon size={14}><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" /></Icon> : <Glyph letter="X" size={16} />}
+              {t("chatStop")}
+            </DialogButton>
           </div>
             : <DialogButton className="dsh-pill" disabled={voice === "recognizing" || sending !== null} onClick={() => { void talk(); }}
               style={{ flex: "0 0 auto", width: "auto", minWidth: 0, height: 40, padding: "0 18px", borderRadius: 20, background: colors.soft, color: "#0e141b", fontSize: 14, fontWeight: 700, opacity: voice === "recognizing" || sending !== null ? 0.7 : 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, whiteSpace: "nowrap" }}>
