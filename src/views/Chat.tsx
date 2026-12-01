@@ -484,9 +484,9 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
           </div>
             : <DialogButton className="dsh-pill" disabled={voice === "recognizing" || sending !== null} onClick={() => { void talk(); }}
               style={{ flex: "0 0 auto", width: "auto", minWidth: 0, height: 40, padding: "0 18px", borderRadius: 20, background: colors.soft, color: "#0e141b", fontSize: 14, fontWeight: 700, opacity: voice === "recognizing" || sending !== null ? 0.7 : 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, whiteSpace: "nowrap" }}>
-              <Icon size={17}>{ICONS.mic}</Icon>
               {voice === "recognizing" ? t("voiceRecognizing") : sending !== null ? t("chatSending")
                 : <>{t("voiceBefore")}<Glyph letter="Y" dark size={18} />{t("voiceAfter")}</>}
+              <Icon size={17}>{ICONS.mic}</Icon>
             </DialogButton>}
         {/* Only how full the context is sits on the button row; the model is set in settings. */}
         {used && !listening && <div style={{ ...mono, flex: busy ? "0 0 auto" : 1, minWidth: 0, display: "flex", justifyContent: "flex-end", fontSize: 11, lineHeight: 1.3, color: colors.dim, whiteSpace: "nowrap" }}>
