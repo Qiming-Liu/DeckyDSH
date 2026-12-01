@@ -10,7 +10,7 @@ import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
 import { readmeUrl } from "../utils/readme";
 import { openSetupForProvider, openSetupFromStart } from "../utils/routes";
 import { colors, FOCUS_CSS, FOOTER, mono, PAGE_CSS, STATUS_BAR } from "../utils/theme";
-import { modelLabel, PermissionCards, Pill } from "./common";
+import { modelLabel, PermissionCards, Pill, ProviderIcon } from "./common";
 import {
   BilibiliIcon, CheckIcon, ChevronRightIcon, ChipIcon, GithubIcon, InfoIcon, PluginMark, PuzzleIcon, ShieldIcon, SlidersIcon,
 } from "./icons";
@@ -134,7 +134,7 @@ function ModelPage({ t, settings, onChange }: { t: T; settings: Settings; onChan
 
   return <div style={{ padding: "0 8px 16px 0" }}>
     <div style={{ display: "flex", alignItems: "center", gap: 14, padding: "12px 16px", borderRadius: 6, background: colors.card, marginBottom: 6 }}>
-      <ChipIcon size={22} color={colors.accentText} />
+      <ProviderIcon id={settings.provider} name={current?.name} size={34} />
       <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexDirection: "column" }}>
         <span style={{ fontSize: 12, color: colors.muted }}>{t("modelInUse")}</span>
         <span style={{ fontSize: 18, fontWeight: 700, color: colors.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -153,7 +153,7 @@ function ModelPage({ t, settings, onChange }: { t: T; settings: Settings; onChan
       return <div key={entry.id}>
         <SectionTitle>{entry.name}</SectionTitle>
         <RowGroup>
-          <Row title={t("providerKeySaved", { count: String(entry.models.length) })}>
+          <Row icon={<ProviderIcon id={entry.id} name={entry.name} size={24} />} title={t("providerKeySaved", { count: String(entry.models.length) })}>
             <Button onClick={() => openSetupForProvider(entry.id)}>{t("providerReplaceKey")}</Button>
           </Row>
           {shown.map(model => {
@@ -173,9 +173,10 @@ function ModelPage({ t, settings, onChange }: { t: T; settings: Settings; onChan
     {others.length > 0 && <>
       <SectionTitle>{t("sectionOtherProviders")}</SectionTitle>
       <RowGroup>
-        {adding ? others.map(entry => <Row key={entry.id} title={entry.name} description={entry.console}>
+        {adding ? others.map(entry => <Row key={entry.id} icon={<ProviderIcon id={entry.id} name={entry.name} size={24} />} title={entry.name} description={entry.console}>
           <Button onClick={() => openSetupForProvider(entry.id)}>{t("providerAddKey")}</Button>
-        </Row>) : <Row title={t("providerAdd")} description={others.map(entry => entry.name).join(" · ")} onActivate={() => setAdding(true)}
+        </Row>) : <Row icon={<span style={{ display: "inline-flex", gap: 2 }}>{others.slice(0, 3).map(entry => <ProviderIcon key={entry.id} id={entry.id} name={entry.name} size={14} />)}</span>}
+          title={t("providerAdd")} description={others.map(entry => entry.name).join(" · ")} onActivate={() => setAdding(true)}
           aside={<span style={{ paddingRight: 14, display: "inline-flex" }}><ChevronRightIcon size={14} color={colors.muted} /></span>} />}
       </RowGroup>
     </>}

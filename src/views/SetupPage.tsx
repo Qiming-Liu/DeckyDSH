@@ -9,7 +9,7 @@ import { megabytes } from "../utils/format";
 import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
 import { takeSetupProvider, takeSetupStartOver } from "../utils/routes";
 import { buttonStyle, colors, FOCUS_CSS, FOOTER, mono, STATUS_BAR } from "../utils/theme";
-import { Actions, modelLabel, PermissionCards } from "./common";
+import { Actions, modelLabel, PermissionCards, ProviderIcon } from "./common";
 import { CheckIcon, ChevronRightIcon, PhoneIcon } from "./icons";
 import QrCode from "./QrCode";
 import { Row, RowGroup } from "./shell";
@@ -328,9 +328,11 @@ function ProviderList({ t, list, provider, onPick, onBack }: {
       <RowGroup>
         {shown.map(entry => <Row key={entry.id} title={entry.name} onActivate={() => onPick(entry.id)}
           description={entry.id === DEEPSEEK ? t("providerRecommended") : entry.has_key ? t("keySavedShort") : entry.console}
-          icon={<span style={{ display: "inline-flex", width: 20, color: colors.accentText }}>{entry.id === provider && <CheckIcon size={20} />}</span>} />)}
+          icon={<ProviderIcon id={entry.id} name={entry.name} />}
+          aside={entry.id === provider && <span style={{ paddingRight: 14, display: "inline-flex", color: colors.accentText }}><CheckIcon size={20} /></span>} />)}
         {shown.length < list.length && <Row title={t("providerMore")} description={rest.map(entry => entry.name).join(" · ")}
-          icon={<span style={{ display: "inline-flex", width: 20 }} />} onActivate={() => setAll(true)}
+          icon={<span style={{ display: "inline-flex", gap: 2 }}>{rest.slice(0, 3).map(entry => <ProviderIcon key={entry.id} id={entry.id} name={entry.name} size={14} />)}</span>}
+          onActivate={() => setAll(true)}
           aside={<ChevronRightIcon size={14} color={colors.muted} />} />}
       </RowGroup>
     </div>

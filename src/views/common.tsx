@@ -14,6 +14,28 @@ export function modelLabel(t: T, provider: string, model: string) {
   return t(model === "deepseek-flash" ? "modelFlash" : "modelPro");
 }
 
+// Each provider's tile: a letter on its own colour, so the list scans by shape before reading.
+const PROVIDER_TILES: Record<string, { letter: string; background: string; color?: string }> = {
+  deepseek: { letter: "D", background: "#4d6bfe" },
+  openai: { letter: "O", background: "#10a37f" },
+  anthropic: { letter: "A", background: "#d97757" },
+  google: { letter: "G", background: "#4285f4" },
+  openrouter: { letter: "R", background: "#6467f2" },
+  "moonshotai-cn": { letter: "K", background: "#2f3640" },
+  moonshotai: { letter: "K", background: "#2f3640" },
+  xai: { letter: "X", background: "#e8e8e8", color: "#0e141b" },
+  mistral: { letter: "M", background: "#fa520f" },
+};
+
+/** A provider's tile, or a neutral one with its initial for a provider not listed above. */
+export function ProviderIcon({ id, name, size = 30 }: { id: string; name?: string; size?: number }) {
+  const tile = PROVIDER_TILES[id] ?? { letter: (name ?? id).charAt(0).toUpperCase(), background: colors.button };
+  return <span aria-hidden="true" style={{
+    width: size, height: size, flex: `0 0 ${size}px`, borderRadius: size / 4, background: tile.background, color: tile.color ?? "#fff",
+    display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: size * 0.5, fontWeight: 800, lineHeight: 1,
+  }}>{tile.letter}</span>;
+}
+
 /** A small status label; `tone` adds the matching colour, the words carry the meaning. */
 export function Pill({ tone, children }: { tone?: "ok" | "warn"; children: ReactNode }) {
   const color = tone === "ok" ? colors.success : tone === "warn" ? colors.warning : colors.muted;
