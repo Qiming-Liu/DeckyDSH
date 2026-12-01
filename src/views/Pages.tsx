@@ -231,7 +231,6 @@ function SafetyPage({ t, settings, onChange }: { t: T; settings: Settings; onCha
         {settings.record_activity && <Button onClick={() => { void clear(); }}>{t("activityClear")}</Button>}
         <Toggle value={settings.record_activity} onChange={value => onChange({ record_activity: value })} />
       </Row>
-      <Row title={t("settingKeyStore")} description={t("settingKeyStoreDesc")} />
     </RowGroup>
   </div>;
 }

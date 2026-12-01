@@ -50,7 +50,7 @@ export function Pill({ tone, children }: { tone?: "ok" | "warn"; children: React
 export function PermissionCards({ t, value, accepted, onChange, onAccept, compact }: {
   t: T; value: Permission; accepted: boolean; onChange: (value: Permission) => void; onAccept: (accepted: boolean) => void; compact?: boolean;
 }) {
-  const card = (id: Permission, title: string, points: string[], tag?: string) => {
+  const card = (id: Permission, title: string, points: string[]) => {
     const selected = value === id;
     const risky = id === "danger-full-access";
     const tint = risky ? colors.warning : colors.accent;
@@ -66,7 +66,6 @@ export function PermissionCards({ t, value, accepted, onChange, onAccept, compac
           border: `2px solid ${selected ? tint : colors.dim}`, display: "inline-flex", alignItems: "center", justifyContent: "center",
         }}>{selected && <span style={{ width: 8, height: 8, borderRadius: "50%", background: tint }} />}</span>
         {title}
-        {tag && <span style={{ fontSize: 12, padding: "1px 8px", borderRadius: 9, background: colors.accent, color: "#0e141b" }}>{tag}</span>}
       </span>
       <span style={{ display: "flex", flexDirection: "column", gap: 2, paddingLeft: 28, fontSize: 13, fontWeight: 400, color: colors.muted }}>
         {(compact ? points.slice(0, 1) : points).map(point => <span key={point}>{point}</span>)}
@@ -76,7 +75,7 @@ export function PermissionCards({ t, value, accepted, onChange, onAccept, compac
   return <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
     <Focusable flow-children="horizontal" style={{ display: "flex", gap: 12 }}>
       {card("workspace-write", t("approvalAsk"), [t("approvalAskPoint1"), t("approvalAskPoint2")])}
-      {card("danger-full-access", t("approvalFull"), [t("approvalFullPoint1"), t("approvalFullPoint2")], t("tagRecommended"))}
+      {card("danger-full-access", t("approvalFull"), [t("approvalFullPoint1"), t("approvalFullPoint2")])}
     </Focusable>
     {value === "danger-full-access" && <ToggleField label={t("riskConfirm")} checked={accepted} onChange={onAccept} bottomSeparator="none" />}
   </div>;
