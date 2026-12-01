@@ -6,16 +6,22 @@ import os
 from pathlib import Path
 
 import paths
+import providers
 
 # dsh permission presets a new session may start with. "auto" (model-reviewed
 # actions) needs Harness's experimental Auto review and is offered later.
 PERMISSIONS = ("workspace-write", "danger-full-access")
-# DeepSeek models new chats may use. Flash is the default: it reads images, so the agent
-# can look at screenshots, and costs less; Pro reasons better at a higher price.
-MODELS = ("deepseek-flash", "deepseek-v4-pro")
+MODELS = providers.DEEPSEEK_MODELS
 DEFAULTS = {"default_permission": "workspace-write", "workspace": str(paths.DEFAULT_WORKSPACE),
             "risk_accepted": False, "live_voice_text": True, "record_activity": True,
-            "disabled_skills": [], "model": MODELS[0], "notify_on_reply": False}
+            "disabled_skills": [], "provider": providers.DEEPSEEK, "model": MODELS[0],
+            "notify_on_reply": False}
+
+
+def _model_ok(values: dict) -> bool:
+    if values["provider"] == providers.DEEPSEEK:
+        return values["model"] in MODELS
+    return values["provider"] in providers.PROVIDERS and providers.valid_model_id(values["model"])
 
 
 def load(path: Path | None = None) -> dict:
@@ -30,8 +36,8 @@ def load(path: Path | None = None) -> dict:
         values["workspace"] = DEFAULTS["workspace"]
     skills = values["disabled_skills"]
     values["disabled_skills"] = [s for s in skills if isinstance(s, str)] if isinstance(skills, list) else []
-    if values["model"] not in MODELS:
-        values["model"] = MODELS[0]
+    if not _model_ok(values):
+        values["provider"], values["model"] = providers.DEEPSEEK, MODELS[0]
     return values
 
 
@@ -44,7 +50,7 @@ def save(changes: dict, path: Path | None = None) -> dict:
         values[key] = value
     if values["default_permission"] not in PERMISSIONS:
         raise ValueError("unknown permission preset")
-    if values["model"] not in MODELS:
+    if not _model_ok(values):
         raise ValueError("unknown model")
     if values["default_permission"] == "danger-full-access" and not values["risk_accepted"]:
         raise ValueError("full access needs the risk confirmation")

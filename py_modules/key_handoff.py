@@ -2,7 +2,7 @@
 
 While the key step is open, a small HTTP server on the local network serves one page.
 The QR code on screen holds its address and a one-time token; the phone sends the key
-back here, where it is checked with DeepSeek and saved. The server stops once a key is
+back here, where it is checked with the chosen provider and saved. The server stops once a key is
 saved, after TTL seconds, after too many wrong tokens, or when the step closes.
 The key and the token are never logged.
 """
@@ -18,7 +18,7 @@ import socketserver
 import threading
 import urllib.parse
 
-import api_key
+import providers
 
 PORTS = range(8765, 8785)
 TTL = 600
@@ -40,9 +40,9 @@ def lan_address() -> str | None:
 
 
 class KeyHandoff:
-    def __init__(self, check=api_key.check, save=api_key.save, on_saved=None, address=lan_address,
-                 ports=PORTS, ttl=TTL):
-        self._check, self._save, self._on_saved = check, save, on_saved
+    def __init__(self, use, on_saved=None, address=lan_address, ports=PORTS, ttl=TTL):
+        """`use(key, provider)` checks a key and, when it works, saves it: 'ok', 'invalid' or 'network'."""
+        self._use, self._on_saved = use, on_saved
         self._address, self._ports, self._ttl = address, ports, ttl
         self._lock = threading.Lock()
         self._server: _Server | None = None
@@ -50,12 +50,14 @@ class KeyHandoff:
         self._token = ""
         self._url: str | None = None
         self._language = "en"
+        self._provider = providers.DEEPSEEK
         self._phase = "off"  # off | waiting | saved | unavailable
         self._bad_tokens = 0
 
-    def start(self, language: str = "en") -> dict:
+    def start(self, language: str = "en", provider: str = providers.DEEPSEEK) -> dict:
         with self._lock:
             self._language = language if language in PAGES else "en"
+            self._provider = provider if provider in providers.PROVIDERS else providers.DEEPSEEK
             if self._server:
                 return self._snapshot()
             address = self._address()
@@ -122,16 +124,15 @@ class KeyHandoff:
     def _receive(self, token: str, key: str) -> tuple[int, str]:
         if not self._token_ok(token):
             return 403, "expired"
-        result = self._check(key)
+        with self._lock:
+            provider = self._provider
+        result = self._use(key, provider)
         if result != "ok":
-            return 200, result
+            # A key that works but lists no chat model is no use either.
+            return 200, "invalid" if result == "no_models" else result
         with self._lock:
             if self._phase != "waiting" or not hmac.compare_digest(token, self._token):
                 return 403, "expired"
-            try:
-                self._save(key)
-            except ValueError:
-                return 200, "invalid"
             self._close("saved")
         if self._on_saved:
             self._on_saved()
@@ -139,7 +140,7 @@ class KeyHandoff:
 
     def _page(self) -> str:
         with self._lock:
-            return render_page(self._language)
+            return render_page(self._language, self._provider)
 
 
 class _Server(http.server.ThreadingHTTPServer):
@@ -202,33 +203,33 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 PAGES = {
     "en": {
         "lang": "en", "title": "DeckyDSH API key",
-        "lead": "Paste your DeepSeek API key. It goes straight to your handheld on this network.",
-        "label": "API key", "save": "Send to handheld", "checking": "Checking with DeepSeek…",
+        "lead": "Paste your {provider} API key. It goes straight to your handheld on this network.",
+        "label": "API key", "save": "Send to handheld", "checking": "Checking with {provider}…",
         "ok": "Saved. You can close this page; your handheld moves on by itself.",
-        "invalid": "DeepSeek refused this key. Check it and try again.",
-        "network": "Your handheld couldn't reach DeepSeek. Check its connection and try again.",
+        "invalid": "{provider} refused this key. Check it and try again.",
+        "network": "Your handheld couldn't reach {provider}. Check its connection and try again.",
         "expired": "This link has expired. Open the key step on your handheld again for a new QR code.",
-        "where": "Create a key at platform.deepseek.com → API keys.",
+        "where": "Create a key at {console}.",
     },
     "zh-CN": {
         "lang": "zh-CN", "title": "DeckyDSH API Key",
-        "lead": "粘贴你的 DeepSeek API Key，它会通过当前网络直接发到掌机上。",
-        "label": "API Key", "save": "发送到掌机", "checking": "正在向 DeepSeek 校验…",
+        "lead": "粘贴你的 {provider} API Key，它会通过当前网络直接发到掌机上。",
+        "label": "API Key", "save": "发送到掌机", "checking": "正在向 {provider} 校验…",
         "ok": "已保存。可以关掉这个页面，掌机会自动进入下一步。",
-        "invalid": "DeepSeek 不认这个 Key，请检查后重试。",
-        "network": "掌机连不上 DeepSeek，请检查掌机网络后重试。",
+        "invalid": "{provider} 不认这个 Key，请检查后重试。",
+        "network": "掌机连不上 {provider}，请检查掌机网络后重试。",
         "expired": "链接已失效。请在掌机上重新打开填 Key 这一步，扫新的二维码。",
-        "where": "在 platform.deepseek.com → API keys 创建。",
+        "where": "在 {console} 创建。",
     },
     "zh-TW": {
         "lang": "zh-TW", "title": "DeckyDSH API Key",
-        "lead": "貼上你的 DeepSeek API Key，它會透過目前網路直接傳到掌機上。",
-        "label": "API Key", "save": "傳送到掌機", "checking": "正在向 DeepSeek 驗證…",
+        "lead": "貼上你的 {provider} API Key，它會透過目前網路直接傳到掌機上。",
+        "label": "API Key", "save": "傳送到掌機", "checking": "正在向 {provider} 驗證…",
         "ok": "已儲存。可以關掉這個頁面，掌機會自動進入下一步。",
-        "invalid": "DeepSeek 不接受這個 Key，請檢查後重試。",
-        "network": "掌機連不上 DeepSeek，請檢查掌機網路後重試。",
+        "invalid": "{provider} 不接受這個 Key，請檢查後重試。",
+        "network": "掌機連不上 {provider}，請檢查掌機網路後重試。",
         "expired": "連結已失效。請在掌機上重新開啟填 Key 這一步，掃新的 QR 碼。",
-        "where": "在 platform.deepseek.com → API keys 建立。",
+        "where": "在 {console} 建立。",
     },
 }
 
@@ -251,7 +252,7 @@ small{{display:block;margin-top:24px;color:#67707b}}
 </style></head><body><main>
 <h1>{title}</h1><p>{lead}</p>
 <form id="f"><label for="k">{label}</label>
-<input id="k" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-…" required>
+<input id="k" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
 <button id="b">{save}</button></form>
 <div id="msg"></div><small>{where}</small>
 <script>
@@ -265,8 +266,10 @@ if(r==="ok"){{k.value="";f.remove();}}else if(r!=="expired"){{b.disabled=false;}
 </script></main></body></html>"""
 
 
-def render_page(language: str) -> str:
-    strings = PAGES.get(language, PAGES["en"])
+def render_page(language: str, provider: str = providers.DEEPSEEK) -> str:
+    spec = providers.PROVIDERS.get(provider, providers.PROVIDERS[providers.DEEPSEEK])
+    strings = {name: value.format(provider=spec["name"], console=spec["console"])
+               for name, value in PAGES.get(language, PAGES["en"]).items()}
     escaped = {name: html.escape(value) for name, value in strings.items()}
     messages = json.dumps({name: strings[name] for name in ("checking", "ok", "invalid", "network", "expired")},
                           ensure_ascii=False).replace("<", "\\u003c")

@@ -262,6 +262,16 @@ class ChatTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             plugin_settings.save({"model": "gpt"})
 
+    def test_other_providers_run_through_the_pi_ai_route(self):
+        patch = chat.profile_patch(dict(plugin_settings.DEFAULTS, provider="openrouter", model="anthropic/claude-sonnet-4.5"))
+        self.assertIn('- id: llm-pi-ai\n  config:\n    providers:\n      openrouter:\n        apiKeyEnv: OPENROUTER_API_KEY\n'
+                      '        models:\n          - id: "anthropic/claude-sonnet-4.5"\n', patch)
+        self.assertIn('- id: acp\n  config:\n    provider: openrouter\n    model: "anthropic/claude-sonnet-4.5"\n', patch)
+        self.assertIn('- id: agent-default-model\n  config:\n    provider: openrouter\n', patch)
+        self.assertNotIn("deepseek-official", patch)
+        # An unknown provider falls back to DeepSeek rather than starting a broken dsh.
+        self.assertIn("provider: deepseek-official", chat.profile_patch(dict(plugin_settings.DEFAULTS, provider="nope", model="x")))
+
     def test_dsh_starts_with_the_skills_and_device_instructions(self):
         self.start_chat()
         dsh = FakeDsh.instances[-1]

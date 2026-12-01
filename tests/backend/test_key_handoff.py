@@ -31,12 +31,17 @@ class KeyHandoffTest(unittest.TestCase):
         self.saved, self.checked, self.notified = [], [], []
         self.result = "ok"
 
-        def check(key):
+        self.providers = []
+
+        def use(key, provider):
             self.checked.append(key)
+            self.providers.append(provider)
+            if self.result == "ok":
+                self.saved.append(key)
             return self.result
 
         self.handoff = key_handoff.KeyHandoff(
-            check=check, save=self.saved.append, on_saved=lambda: self.notified.append(True),
+            use=use, on_saved=lambda: self.notified.append(True),
             address=lambda: "127.0.0.1", ports=range(18765, 18785))
         self.addCleanup(self.handoff.stop)
 
@@ -99,8 +104,23 @@ class KeyHandoffTest(unittest.TestCase):
         self.handoff.stop()
         self.assertEqual(self.handoff.snapshot(), {"phase": "off", "url": None})
 
+    def test_the_key_goes_to_the_provider_chosen_on_the_handheld(self):
+        base, token, url = self.start()
+        self.assertIn("DeepSeek", get(url)[1])
+        self.handoff.start("en", "openai")
+        page = get(url)[1]
+        self.assertIn("Paste your OpenAI API key", page)
+        self.assertIn("platform.openai.com", page)
+        self.assertEqual(post(base + "/key", {"token": token, "key": "sk-good"}), (200, {"result": "ok"}))
+        self.assertEqual(self.providers, ["openai"])
+
+    def test_a_key_with_no_chat_model_is_refused(self):
+        base, token, _ = self.start()
+        self.result = "no_models"
+        self.assertEqual(post(base + "/key", {"token": token, "key": "sk-x"}), (200, {"result": "invalid"}))
+
     def test_no_network_is_reported(self):
-        handoff = key_handoff.KeyHandoff(address=lambda: None)
+        handoff = key_handoff.KeyHandoff(use=lambda key, provider: "ok", address=lambda: None)
         self.assertEqual(handoff.start("en"), {"phase": "unavailable", "url": None})
 
     def test_pages_cover_every_language(self):

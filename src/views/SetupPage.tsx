@@ -1,8 +1,8 @@
-import { DialogButton, Focusable, Navigation, TextField, ToggleField } from "@decky/ui";
+import { DialogButton, DropdownItem, Focusable, Navigation, TextField, ToggleField } from "@decky/ui";
 import { CSSProperties, ReactNode, useEffect, useRef, useState } from "react";
 import {
-  cancelInstall, checkApiKey, getInstallState, getSettings, getStatus, InstallState, KeyCheck, Permission,
-  RuntimeStatus, saveApiKey, saveSettings, Settings, startInstall, voiceInstallCancel, voiceInstallStart, voiceInstallState,
+  addApiKey, cancelInstall, DEEPSEEK, getInstallState, getSettings, getStatus, InstallState, KeyCheck, listProviders, Permission,
+  ProviderInfo, RuntimeStatus, saveSettings, Settings, startInstall, voiceInstallCancel, voiceInstallStart, voiceInstallState,
   keyHandoffStart, keyHandoffState, KeyHandoffState, keyHandoffStop,
 } from "../utils/backend";
 import { megabytes } from "../utils/format";
@@ -64,7 +64,7 @@ export default function SetupPage() {
     <StepList t={t} step={step} status={status} onSelect={setStep} />
     <div style={{ flex: 1, minWidth: 0, padding: `26px 36px ${FOOTER + 16}px`, display: "flex", flexDirection: "column", gap: 14, overflowY: "auto" }}>
       {!status ? <div>{t("checking")}</div>
-        : step === "key" ? <KeyStep t={t} hasKey={status.has_api_key}
+        : step === "key" ? <KeyStep t={t}
           onNext={async () => setStep(stepAfterKey(await refresh(false)))} />
         : step === "download" ? <DownloadStep t={t} status={status} onBack={() => setStep("key")}
           onDone={async () => { await refresh(false); setStep("voice"); }} />
@@ -280,19 +280,32 @@ function VoiceStep({ t, status, onBack, onDone }: { t: T; status: RuntimeStatus;
 
 function capitalize(text: string) { return text.charAt(0).toUpperCase() + text.slice(1); }
 
-function KeyStep({ t, hasKey, onNext }: { t: T; hasKey: boolean; onNext: () => void }) {
+function KeyStep({ t, onNext }: { t: T; onNext: () => void }) {
   const [key, setKey] = useState("");
   const [result, setResult] = useState<KeyCheck | "checking" | null>(null);
+  const [list, setList] = useState<ProviderInfo[]>([]);
+  const [provider, setProvider] = useState(DEEPSEEK);
+
+  useEffect(() => {
+    void Promise.all([listProviders(), getSettings()]).then(([providers, values]) => {
+      setList(providers);
+      setProvider(values.provider);
+    });
+  }, []);
+  const info = list.find(entry => entry.id === provider);
+  const name = info?.name ?? "DeepSeek";
 
   const submit = async () => {
     setResult("checking");
-    const check = await checkApiKey(key);
+    const check = await addApiKey(key, provider);
     setResult(check);
-    if (check === "ok" && await saveApiKey(key)) onNext();
+    if (check === "ok") onNext();
   };
   const message = result === "checking" ? t("keyChecking") : result === "ok" ? t("keyOk")
-    : result === "invalid" ? t("keyInvalid") : result === "network" ? t("keyNetwork") : hasKey ? t("keySaved") : t("keyWhere");
-  const color = result === "ok" ? colors.success : result === "invalid" || result === "network" ? colors.danger : colors.muted;
+    : result === "invalid" ? t("keyInvalid", { provider: name }) : result === "network" ? t("keyNetwork", { provider: name })
+    : result === "no_models" ? t("keyNoModels", { provider: name })
+    : info?.has_key ? t("keySaved") : t("keyWhere", { console: info?.console ?? "platform.deepseek.com" });
+  const color = result === "ok" ? colors.success : result === "invalid" || result === "network" || result === "no_models" ? colors.danger : colors.muted;
 
   return <>
     <Header icon={<KeyIcon size={24} />} title={t("keyTitle")}>
@@ -300,7 +313,11 @@ function KeyStep({ t, hasKey, onNext }: { t: T; hasKey: boolean; onNext: () => v
       <Button onClick={onNext}>{t("keyLater")}</Button>
     </Header>
     <p style={lead}>{t("keyBody")}</p>
-    <PhoneHandoff t={t} onSaved={onNext} />
+    <div style={{ maxWidth: 900 }}>
+      <DropdownItem label={t("keyProvider")} rgOptions={list.map(entry => ({ data: entry.id, label: entry.name }))}
+        selectedOption={provider} onChange={option => { setProvider(option.data); setResult(null); }} />
+    </div>
+    <PhoneHandoff t={t} provider={provider} onSaved={onNext} />
     <div className="dsh-key-field" style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 6 }}>
       {/* Steam's field adds a bottom margin that leaves a gap above the message. */}
       <style>{".dsh-key-field .DialogInputLabelGroup { margin-bottom: 0 !important; }"}</style>
@@ -314,14 +331,16 @@ function KeyStep({ t, hasKey, onNext }: { t: T; hasKey: boolean; onNext: () => v
 const HANDOFF_POLL_MS = 1000;
 
 /** A QR code a phone on the same network scans to send the key here, so nobody types it on the handheld. */
-function PhoneHandoff({ t, onSaved }: { t: T; onSaved: () => void }) {
+function PhoneHandoff({ t, provider, onSaved }: { t: T; provider: string; onSaved: () => void }) {
   const [state, setState] = useState<KeyHandoffState | null>(null);
 
+  useEffect(() => () => { void keyHandoffStop(); }, []);
+  // The phone page asks for the chosen provider's key; a running server just switches provider.
   useEffect(() => {
     let live = true;
-    void keyHandoffStart(getLanguage()).then(next => { if (live) setState(next); });
-    return () => { live = false; void keyHandoffStop(); };
-  }, []);
+    void keyHandoffStart(getLanguage(), provider).then(next => { if (live) setState(next); });
+    return () => { live = false; };
+  }, [provider]);
   const waiting = state?.phase === "waiting";
   useEffect(() => {
     if (!waiting) return;

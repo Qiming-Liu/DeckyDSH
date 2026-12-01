@@ -20,6 +20,7 @@ import api_key
 import installer
 import paths
 import plugin_settings
+import providers
 import runtime
 
 START_TIMEOUT = 60
@@ -57,8 +58,19 @@ def profile_patch(values: dict) -> str:
     # A JSON string is a valid YAML scalar, so the persona needs no YAML quoting rules.
     lines += ["- id: system-prompt", "  config:", f"    personaPrefix: {json.dumps(agent_context.PERSONA)}"]
     # The model new chats start with, from Settings (V4.1-Flash, which reads images, by default).
-    model = values.get("model") if values.get("model") in plugin_settings.MODELS else plugin_settings.MODELS[0]
-    lines += ["- id: acp", "  config:", "    provider: deepseek-official", f"    model: {model}"]
+    provider, model = values.get("provider", providers.DEEPSEEK), values.get("model")
+    if provider == providers.DEEPSEEK or provider not in providers.PROVIDERS or not providers.valid_model_id(model):
+        model = model if provider == providers.DEEPSEEK and model in plugin_settings.MODELS else plugin_settings.MODELS[0]
+        lines += ["- id: acp", "  config:", "    provider: deepseek-official", f"    model: {model}"]
+        return "\n".join(lines) + "\n"
+    # Another provider runs through dsh's pi-ai route. Listing only the chosen model keeps
+    # the installed catalog's facts for it (protocol, context size, image input) and still
+    # serves a model newer than that catalog.
+    quoted = json.dumps(model)
+    lines += ["- id: llm-pi-ai", "  config:", "    providers:", f"      {provider}:",
+              f"        apiKeyEnv: {providers.PROVIDERS[provider]['env']}", "        models:", f"          - id: {quoted}"]
+    for row in ("acp", "agent-default-model"):
+        lines += [f"- id: {row}", "  config:", f"    provider: {provider}", f"    model: {quoted}"]
     return "\n".join(lines) + "\n"
 
 
@@ -214,9 +226,7 @@ class ChatService:
             decky.logger.warning("could not write dsh instructions: %s", error)
         env = installer.dsh_environment()
         env.update(agent_context.environment(values["workspace"]))
-        stored = api_key.read()
-        if stored:
-            env[api_key.ENV_NAME] = stored
+        env.update(api_key.environment())
         argv = [str(runtime.executable(manifest["dsh"], key)), "--profile", "acp", "--patch", str(PATCH_FILE)]
         process = self._spawn(argv, env, str(paths.USER_HOME), self._on_notification, self._on_request, self._on_exit)
         try:

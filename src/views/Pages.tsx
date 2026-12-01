@@ -1,7 +1,7 @@
-import { Focusable, ModalRoot, Navigation, showModal, SidebarNavigation, Toggle } from "@decky/ui";
+import { Dropdown, Focusable, ModalRoot, Navigation, showModal, SidebarNavigation, Toggle } from "@decky/ui";
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { AUTHOR_AVATAR } from "../data/avatar";
-import { getSettings, getStatus, Model, Permission, RuntimeStatus, saveSettings, Settings } from "../utils/backend";
+import { DEEPSEEK, getSettings, getStatus, listProviders, Permission, ProviderInfo, RuntimeStatus, saveSettings, Settings } from "../utils/backend";
 import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
 import { readmeUrl } from "../utils/readme";
 import { openSetupFromStart, SETUP_ROUTE } from "../utils/routes";
@@ -85,6 +85,16 @@ function General({ t, settings, onChange }: { t: T; settings: Settings; onChange
     if (preset === "danger-full-access" && !settings.risk_accepted) { Navigation.Navigate(SETUP_ROUTE); return; }
     onChange({ default_permission: preset });
   };
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  useEffect(() => { void listProviders().then(setProviders); }, []);
+  // One list of every keyed provider's models; the value carries both halves.
+  const models = providers.filter(entry => entry.has_key).flatMap(entry => entry.models.map(model => ({
+    data: `${entry.id}|${model}`,
+    label: `${entry.name} · ${entry.id === DEEPSEEK ? t(model === "deepseek-flash" ? "modelFlash" : "modelPro") : model}`,
+  })));
+  const current = `${settings.provider}|${settings.model}`;
+  if (providers.length && !models.some(option => option.data === current))
+    models.unshift({ data: current, label: `${settings.provider} · ${settings.model}` });
   const option = (preset: Permission, label: string, icon: ReactNode) =>
     <Button selected={settings.default_permission === preset} onClick={() => choose(preset)}>{icon}{label}</Button>;
   return <div style={{ padding: "0 8px 16px 0" }}>
@@ -108,12 +118,11 @@ function General({ t, settings, onChange }: { t: T; settings: Settings; onChange
 
     <SectionTitle>{t("sectionModel")}</SectionTitle>
     <RowGroup>
-      <Row icon={<ChipIcon />} title={t("settingModel")} description={t("settingModelDesc")}>
-        {(["deepseek-flash", "deepseek-v4-pro"] as Model[]).map(model =>
-          <Button key={model} selected={settings.model === model} onClick={() => onChange({ model })}>
-            {t(model === "deepseek-flash" ? "modelFlash" : "modelPro")}
-          </Button>)}
-      </Row>
+      <Row icon={<ChipIcon />} title={t("settingModel")} description={t("settingModelDesc")} />
+      <div style={{ padding: "0 16px 12px" }}>
+        <Dropdown rgOptions={models} selectedOption={current} menuLabel={t("settingModel")}
+          onChange={choice => { const [provider, model] = String(choice.data).split("|"); onChange({ provider, model }); }} />
+      </div>
     </RowGroup>
 
     <SectionTitle>{t("sectionData")}</SectionTitle>

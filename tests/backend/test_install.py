@@ -14,6 +14,7 @@ import installer
 import paths
 import runtime
 import plugin_settings as settings
+import providers
 
 PREFIX = runtime.WHEEL_RUNTIME_PREFIX
 EXE = runtime.executable_name("linux-x64")
@@ -144,8 +145,50 @@ class ApiKeyTest(unittest.TestCase):
     def test_check_reports_rejected_keys(self):
         def refuse(request, timeout):
             raise urllib.error.HTTPError(request.full_url, 401, "Unauthorized", {}, None)
-        self.assertEqual(api_key.check("sk-x", refuse), "invalid")
-        self.assertEqual(api_key.check("sk-x", lambda r, timeout: Response(json.dumps({"data": []}).encode())), "ok")
+        self.assertEqual(api_key.check("sk-x", opener=refuse), "invalid")
+        self.assertEqual(api_key.check("sk-x", opener=lambda r, timeout: Response(json.dumps({"data": []}).encode())), "ok")
+
+    def test_each_provider_keeps_its_own_key_line(self):
+        api_key.save("sk-deep")
+        api_key.save("sk-open", "openai")
+        self.assertEqual(api_key.read(), "sk-deep")
+        self.assertEqual(api_key.read("openai"), "sk-open")
+        self.assertEqual(api_key.keyed(), ["deepseek", "openai"])
+        self.assertEqual(api_key.environment(), {"DEEPSEEK_API_KEY": "sk-deep", "OPENAI_API_KEY": "sk-open"})
+        self.assertFalse(api_key.has_key("anthropic"))
+
+    def test_providers_are_asked_with_their_own_auth(self):
+        seen = []
+
+        def answer(request, timeout):
+            seen.append((request.full_url, dict(request.header_items())))
+            if "googleapis" in request.full_url:
+                return Response(json.dumps({"models": [
+                    {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]}]}).encode())
+            return Response(json.dumps({"data": [{"id": "claude-sonnet-4-5"}, {"id": "gpt-5"}, {"id": "text-embedding-3-small"}]}).encode())
+
+        self.assertEqual(api_key.probe("k1", "anthropic", answer), ("ok", ["gpt-5", "claude-sonnet-4-5"]))
+        self.assertEqual(seen[-1][1]["X-api-key"], "k1")
+        self.assertEqual(api_key.probe("k2", "google", answer), ("ok", ["gemini-2.5-flash"]))
+        self.assertEqual(seen[-1][1]["X-goog-api-key"], "k2")
+        api_key.probe("k3", "openrouter", answer)
+        self.assertTrue(seen[-2][0].endswith("/api/v1/key"))
+        self.assertEqual(seen[-1][1]["Authorization"], "Bearer k3")
+
+    def test_using_a_new_providers_key_switches_new_chats_to_it(self):
+        settings_file = paths.SETTINGS_FILE
+        settings_file.unlink(missing_ok=True)
+        self.addCleanup(lambda: settings_file.unlink(missing_ok=True))
+        listing = {"data": [{"id": "gpt-4o"}, {"id": "gpt-5"}, {"id": "gpt-5-2025-08-07"}, {"id": "whisper-1"}]}
+        result = api_key.use("sk-open", "openai", lambda r, timeout: Response(json.dumps(listing).encode()))
+        self.assertEqual(result, "ok")
+        values = settings.load()
+        self.assertEqual((values["provider"], values["model"]), ("openai", "gpt-5"))
+        self.assertEqual(providers.load_models()["openai"], ["gpt-5-2025-08-07", "gpt-5", "gpt-4o"])
+        empty = api_key.use("sk-x", "xai", lambda r, timeout: Response(json.dumps({"data": []}).encode()))
+        self.assertEqual(empty, "no_models")
+        self.assertFalse(api_key.has_key("xai"))
 
 
 class SettingsTest(unittest.TestCase):

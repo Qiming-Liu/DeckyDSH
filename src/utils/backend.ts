@@ -28,7 +28,7 @@ export interface InstallState {
   error: InstallError | null;
 }
 
-export type KeyCheck = "ok" | "invalid" | "network";
+export type KeyCheck = "ok" | "invalid" | "network" | "no_models";
 export type Permission = "workspace-write" | "danger-full-access";
 
 /** Mirrors settings.DEFAULTS. */
@@ -42,13 +42,25 @@ export interface Settings {
   record_activity: boolean;
   /** Shipped skills the player turned off in Settings > Skills. */
   disabled_skills: string[];
-  /** The DeepSeek model new chats start with. */
-  model: Model;
+  /** The provider and model new chats start with. */
+  provider: string;
+  model: string;
   /** Show a toast when a reply is done while the panel is closed. */
   notify_on_reply: boolean;
 }
 
-export type Model = "deepseek-flash" | "deepseek-v4-pro";
+/** Mirrors main.Plugin.list_providers(): a provider a key can be added for. */
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  /** Where to make a key, as a bare host and path. */
+  console: string;
+  has_key: boolean;
+  /** Chat models from the last key check; empty without a key. */
+  models: string[];
+}
+export const DEEPSEEK = "deepseek";
+export const listProviders = callable<[], ProviderInfo[]>("list_providers");
 
 /** Mirrors agent_context.list_skills(): a shipped skill or one added on the device. */
 export interface SkillInfo {
@@ -66,15 +78,15 @@ export const getStatus = callable<[], RuntimeStatus>("get_status");
 export const startInstall = callable<[], InstallState>("start_install");
 export const cancelInstall = callable<[], void>("cancel_install");
 export const getInstallState = callable<[], InstallState>("get_install_state");
-export const checkApiKey = callable<[key: string], KeyCheck>("check_api_key");
-export const saveApiKey = callable<[key: string], boolean>("save_api_key");
+/** Checks a key and, when it works, saves it and switches new chats to that provider. */
+export const addApiKey = callable<[key: string, provider: string], KeyCheck>("use_api_key");
 
 /** The phone hand-off: a page on the local network that takes the key from a phone. */
 export interface KeyHandoffState {
   phase: "off" | "waiting" | "saved" | "unavailable";
   url: string | null;
 }
-export const keyHandoffStart = callable<[language: string], KeyHandoffState>("key_handoff_start");
+export const keyHandoffStart = callable<[language: string, provider: string], KeyHandoffState>("key_handoff_start");
 export const keyHandoffState = callable<[], KeyHandoffState>("key_handoff_state");
 export const keyHandoffStop = callable<[], void>("key_handoff_stop");
 export const getSettings = callable<[], Settings>("get_settings");

@@ -19,6 +19,7 @@ import plugin_log  # noqa: E402
 import runtime  # noqa: E402
 import test_build  # noqa: E402
 import plugin_settings  # noqa: E402
+import providers  # noqa: E402
 import uninstall_cleanup  # noqa: E402
 import voice  # noqa: E402
 
@@ -43,7 +44,7 @@ CHAT = chat.ChatService(on_reply=_announce_reply)
 VOICE_INSTALLER = voice.VoiceInstaller()
 RECORDER = voice.Recorder()
 LOG = plugin_log.PluginLog(decky.DECKY_PLUGIN_LOG_DIR, "DeckyDSH")
-KEY_HANDOFF = key_handoff.KeyHandoff(on_saved=CHAT.restart)
+KEY_HANDOFF = key_handoff.KeyHandoff(use=api_key.use, on_saved=CHAT.restart)
 # Recording follows the setting; the flag saves reading settings.json on every event.
 _RECORDING = [plugin_settings.load()["record_activity"]]
 ACTIVITY = activity.ActivityLog(enabled=lambda: _RECORDING[0])
@@ -111,7 +112,7 @@ class Plugin:
 
     async def get_status(self) -> dict:
         status = runtime.status()
-        status["has_api_key"] = api_key.has_key()
+        status["has_api_key"] = api_key.has_key(plugin_settings.load()["provider"])
         # Voice is the only input, so setup is not finished until speech recognition is in.
         speech = voice.status()
         status["voice_supported"] = speech["supported"]
@@ -129,20 +130,24 @@ class Plugin:
     async def get_install_state(self) -> dict:
         return INSTALLER.snapshot()
 
-    async def check_api_key(self, key: str) -> str:
-        return await asyncio.to_thread(api_key.check, key)
+    async def use_api_key(self, key: str, provider: str = providers.DEEPSEEK) -> str:
+        """Check a provider's key and, when it works, save it and switch new chats to it."""
+        result = await asyncio.to_thread(api_key.use, key, provider)
+        if result == "ok":
+            CHAT.restart()
+        return result
 
-    async def save_api_key(self, key: str) -> bool:
-        try:
-            api_key.save(key)
-        except ValueError:
-            return False
-        CHAT.restart()
-        return True
+    async def list_providers(self) -> list:
+        """Every provider a key can be added for, with whether one is saved and its models."""
+        models = await asyncio.to_thread(providers.load_models)
+        keyed = set(await asyncio.to_thread(api_key.keyed))
+        return [{"id": provider, "name": spec["name"], "console": spec["console"],
+                 "has_key": provider in keyed, "models": models.get(provider, []) if provider in keyed else []}
+                for provider, spec in providers.PROVIDERS.items()]
 
     # The phone hand-off for the key step: start shows a QR code, the step polls state.
-    async def key_handoff_start(self, language: str = "en") -> dict:
-        return await asyncio.to_thread(KEY_HANDOFF.start, language)
+    async def key_handoff_start(self, language: str = "en", provider: str = providers.DEEPSEEK) -> dict:
+        return await asyncio.to_thread(KEY_HANDOFF.start, language, provider)
 
     async def key_handoff_state(self) -> dict:
         return KEY_HANDOFF.snapshot()
