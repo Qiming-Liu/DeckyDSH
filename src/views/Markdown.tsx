@@ -1,5 +1,5 @@
 import { Focusable } from "@decky/ui";
-import { ReactNode } from "react";
+import { memo, ReactNode } from "react";
 import { colors, mono } from "../utils/theme";
 
 // A small Markdown subset for model replies: fenced code, headings, lists,
@@ -67,14 +67,18 @@ export function parse(source: string): Block[] {
   return blocks;
 }
 
-/** With `focusable`, every block is its own gamepad focus stop, so the D-pad scrolls through long replies. */
-export default function Markdown({ text, focusable }: { text: string; focusable?: boolean }) {
+/**
+ * With `focusable`, every block is its own gamepad focus stop, so the D-pad scrolls through long replies.
+ * Parsed again only when the text changes: the chat re-renders while a reply streams.
+ */
+const Markdown = memo(function Markdown({ text, focusable }: { text: string; focusable?: boolean }) {
   return <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
     {parse(text).map((block, index) => focusable
       ? <Focusable key={index} className="dsh-msg" onActivate={() => undefined}>{renderBlock(block, index)}</Focusable>
       : renderBlock(block, index))}
   </div>;
-}
+});
+export default Markdown;
 
 function renderBlock(block: Block, index: number) {
   switch (block.type) {

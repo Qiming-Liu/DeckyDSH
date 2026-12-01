@@ -100,14 +100,38 @@ class Chat:
         self.meta = meta
         self.items: list[dict] = items or []
         self.version = 1
+        # (version, first item it changed), oldest first, so a poll can get only
+        # the items changed since the version it already has.
+        self._marks: list[tuple[int, int]] = []
+        # A client at an older version than this gets every item again.
+        self._full_after = 1
         self.busy = False
         self.usage: dict | None = None
         # Set when Stop interrupts a turn that left background jobs running.
         self.restart_after = False
 
-    def changed(self) -> None:
+    def changed(self, index: int | None = None) -> None:
+        """Record a change; `index` is the first item it touched, None for any or all."""
         self.version += 1
         self.meta["updated"] = time.time()
+        if index is None:
+            self._full_after = self.version
+            self._marks.clear()
+            return
+        self._marks.append((self.version, index))
+        if len(self._marks) > MARKS:
+            dropped, _ = self._marks.pop(0)
+            self._full_after = max(self._full_after, dropped)
+
+    def changed_since(self, version: int) -> int | None:
+        """The first item changed after `version`, or None when every item must be sent."""
+        if version <= 0 or version < self._full_after:
+            return None
+        return min((index for mark, index in self._marks if mark > version), default=len(self.items or []))
+
+
+# Changes remembered per chat for partial snapshots; an older poll gets every item.
+MARKS = 500
 
 
 # How long dsh stays up once the panel is closed and the agent has finished, in case
@@ -286,12 +310,21 @@ class ChatService:
     def snapshot(self, session_id: str, version: int = 0) -> dict:
         with self._lock:
             chat = self._chat(session_id)
-            items = self._items(chat)
             if version == chat.version:
                 return {"version": chat.version, "unchanged": True}
-            return {"version": chat.version, "busy": chat.busy, "title": chat.meta.get("title", ""),
-                    "items": items, "usage": chat.usage, "model": chat.meta.get("model", ""),
-                    "preset": chat.meta.get("preset", self._preset), "starred": chat.meta.get("starred", False)}
+            items = self._items(chat)
+            result = {"version": chat.version, "busy": chat.busy, "title": chat.meta.get("title", ""),
+                      "usage": chat.usage, "model": chat.meta.get("model", ""),
+                      "preset": chat.meta.get("preset", self._preset), "starred": chat.meta.get("starred", False)}
+            start = chat.changed_since(version)
+            if start is None or start > len(items):
+                result["items"] = list(items)
+            else:
+                # While a reply streams only its last item grows: the items from the
+                # first changed one on, and the client keeps those before it.
+                result["from"] = start
+                result["items"] = items[start:]
+            return result
 
     def _ensure_live(self, session_id: str, chat: "Chat") -> acp.AcpProcess:
         """dsh running with this chat's session loaded, resuming it if this dsh has not seen it."""
@@ -340,7 +373,7 @@ class ChatService:
             items.append({"kind": "user", "text": text, "files": [posixpath.basename(path) for path in files]})
             if not chat.meta.get("title"):
                 chat.meta["title"] = (text.splitlines() or [posixpath.basename(files[0])])[0][:TITLE_LIMIT]
-            chat.changed()
+            chat.changed(len(items) - 1)
             self._save(chat)
             prompt = [{"type": "text", "text": text}] if text else []
             # The model opens a linked file with its own tools.
@@ -366,10 +399,10 @@ class ChatService:
     def answer(self, session_id: str, request_id: str, allow: bool) -> None:
         with self._lock:
             chat = self._chat(session_id)
-            for item in self._items(chat):
+            for index, item in enumerate(self._items(chat)):
                 if item.get("kind") == "permission" and item.get("request") == request_id and item["state"] == "pending":
                     item["state"] = "allowed" if allow else "rejected"
-                    chat.changed()
+                    chat.changed(index)
                     if self._process is not None:
                         self._process.respond(json.loads(request_id), {"outcome": {
                             "outcome": "selected", "optionId": "allow-once" if allow else "reject-once"}})
@@ -456,16 +489,19 @@ class ChatService:
             update = params.get("update") or {}
             if chat is None or not isinstance(update, dict):
                 return
-            if self._apply(self._items(chat), chat, update):
-                chat.changed()
+            index = self._apply(self._items(chat), chat, update)
+            if index is not None:
+                chat.changed(index)
 
     @staticmethod
-    def _apply(items: list[dict], chat: Chat, update: dict) -> bool:
+    def _apply(items: list[dict], chat: Chat, update: dict) -> int | None:
+        """Apply one dsh update. Returns the index of the item it changed (the item
+        count when only the chat itself changed), or None when nothing changed."""
         kind = update.get("sessionUpdate")
         if kind in ("agent_message_chunk", "agent_thought_chunk"):
             text = content_text([update.get("content")])
             if not text:
-                return False
+                return None
             item_kind = "assistant" if kind == "agent_message_chunk" else "thought"
             message_id = update.get("messageId")
             last = items[-1] if items else None
@@ -473,26 +509,27 @@ class ChatService:
                 last["text"] += text
             else:
                 items.append({"kind": item_kind, "id": message_id, "text": text})
-            return True
+            return len(items) - 1
         if kind == "tool_call":
             items.append({"kind": "tool", "id": update.get("toolCallId"), "title": str(update.get("title", "")),
                           "input": summarize_input(update.get("rawInput")),
                           "status": update.get("status", "in_progress"), "output": "",
                           "background": isinstance(update.get("rawInput"), dict)
                           and bool(update["rawInput"].get("run_in_background"))})
-            return True
+            return len(items) - 1
         if kind == "tool_call_update":
-            for item in reversed(items):
+            for index in range(len(items) - 1, -1, -1):
+                item = items[index]
                 if item["kind"] == "tool" and item.get("id") == update.get("toolCallId"):
                     item["status"] = update.get("status", item["status"])
                     if update.get("content"):
                         item["output"] = content_text(update["content"])[:TEXT_LIMIT]
-                    return True
-            return False
+                    return index
+            return None
         if kind == "usage_update":
             chat.usage = {"used": update.get("used"), "size": update.get("size")}
-            return True
-        return False
+            return len(items)
+        return None
 
     def _on_request(self, message_id, method: str, params: dict) -> None:
         with self._lock:
@@ -506,9 +543,9 @@ class ChatService:
                         process.respond(message_id, error={"code": -32601, "message": f"unsupported: {method}"})
                 return
             tool = (params.get("toolCall") or {}).get("toolCallId")
-            self._items(chat).append({"kind": "permission", "request": json.dumps(message_id), "tool": tool,
-                                      "state": "pending"})
-            chat.changed()
+            items = self._items(chat)
+            items.append({"kind": "permission", "request": json.dumps(message_id), "tool": tool, "state": "pending"})
+            chat.changed(len(items) - 1)
 
     def _on_exit(self, code, stderr: str) -> None:
         with self._lock:

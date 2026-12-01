@@ -95,6 +95,24 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(saved, snapshot["items"])
         self.assertEqual(self.service.list()[0]["title"], "why does my game crash?")
 
+    def test_a_poll_gets_only_the_items_changed_since_its_version(self):
+        session = self.start_chat()
+        self.service.send(session, "hi")
+        dsh = FakeDsh.instances[-1]
+        dsh.update(session, sessionUpdate="tool_call", toolCallId="t1", title="bash", rawInput={"command": "ls"})
+        dsh.update(session, sessionUpdate="agent_message_chunk", messageId="m1", content={"type": "text", "text": "One"})
+        first = self.service.snapshot(session)
+        self.assertNotIn("from", first)
+        dsh.update(session, sessionUpdate="agent_message_chunk", messageId="m1", content={"type": "text", "text": " two"})
+        streamed = self.service.snapshot(session, first["version"])
+        self.assertEqual((streamed["from"], streamed["items"]),
+                         (2, [{"kind": "assistant", "id": "m1", "text": "One two"}]))
+        # An earlier item changing sends from there; a whole-chat change sends everything.
+        dsh.update(session, sessionUpdate="tool_call_update", toolCallId="t1", status="completed")
+        self.assertEqual(self.service.snapshot(session, streamed["version"])["from"], 1)
+        dsh.prompt().set_result({"stopReason": "end_turn"})
+        self.assertNotIn("from", self.service.snapshot(session, streamed["version"]))
+
     def test_approval_is_answered_once_and_unanswered_ones_expire(self):
         session = self.start_chat()
         self.service.send(session, "clean up")

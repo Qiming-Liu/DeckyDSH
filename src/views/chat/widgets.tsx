@@ -1,5 +1,7 @@
 import { DialogButton, Focusable, TextField } from "@decky/ui";
-import { CSSProperties, ReactNode, useState } from "react";
+import { CSSProperties, ReactNode, useEffect, useState } from "react";
+import { voiceLevels } from "../../utils/backend";
+import { minutes } from "../../utils/chat";
 import { useT } from "../../utils/i18n";
 import { colors, mono } from "../../utils/theme";
 
@@ -33,6 +35,47 @@ export function IconButton({ label, onClick, height = 32, color, children }: { l
     style={{ width: 32, minWidth: 32, height, padding: 0, background: "transparent", color: color ?? colors.soft, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
     <Icon size={17}>{children}</Icon>
   </DialogButton>;
+}
+
+/** Seconds since `since`; re-renders only itself once a second, not the chat around it. */
+function useSeconds(since: number | null): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (since === null) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [since]);
+  return since === null ? 0 : Math.max(0, Math.floor((now - since) / 1000));
+}
+
+/** A running m:ss clock since `since`. */
+export function Elapsed({ since }: { since: number | null }) {
+  return <>{minutes(useSeconds(since))}</>;
+}
+
+const LEVELS_MS = 120;
+
+/**
+ * The recording bar while recording: it asks for the microphone's loudness itself,
+ * again only after each answer, so the chat does not re-render eight times a second.
+ */
+export function LiveWaveform({ since, label }: { since: number | null; label: string }) {
+  const seconds = useSeconds(since);
+  const [levels, setLevels] = useState<number[]>([]);
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      const next = await voiceLevels().catch(() => null);
+      if (!active) return;
+      if (next) setLevels(next);
+      timer = setTimeout(() => { void poll(); }, LEVELS_MS);
+    };
+    void poll();
+    return () => { active = false; clearTimeout(timer); };
+  }, []);
+  return <Waveform levels={levels} time={minutes(seconds)} label={label} />;
 }
 
 /** The red recording bar: the time, then white bars for the microphone's loudness, newest on the right. */

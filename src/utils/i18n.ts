@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { en, zhCN, zhTW, Translations } from "./locales";
 
 /** The plugin's name is never translated. */
@@ -44,5 +44,6 @@ export const getLanguage = (): Locale => current;
 /** Translation function that re-renders the component when Steam's language changes. */
 export function useT() {
   const locale = useSyncExternalStore(subscribe, () => current);
-  return (key: keyof Translations, values?: Record<string, string>) => translate(locale, key, values);
+  // The same function until the language changes, so memoized children taking it skip re-rendering.
+  return useMemo(() => (key: keyof Translations, values?: Record<string, string>) => translate(locale, key, values), [locale]);
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { VOICE_MAX_SECONDS, voiceCancel, voiceLevels, voicePreview, voiceStart, voiceStop } from "../../utils/backend";
+import { VOICE_MAX_SECONDS, voiceCancel, voicePreview, voiceStart, voiceStop } from "../../utils/backend";
 import { errorText } from "../../utils/chat";
 import { getLanguage, useT } from "../../utils/i18n";
 
@@ -8,7 +8,6 @@ export type VoiceState = "idle" | "recording" | "recognizing";
 
 // Pause between live voice previews; each one transcribes the whole recording so far.
 const LIVE_VOICE_MS = 700;
-const LEVELS_MS = 120;
 
 type Options = {
   t: T;
@@ -24,18 +23,12 @@ type Options = {
 /** Push-to-talk: talk() starts listening, talk() again sends the words, discard() drops them. */
 export function useVoice({ t, liveText, blocked, send, notify }: Options) {
   const [voice, setVoice] = useState<VoiceState>("idle");
+  // The recording's start; the bar's clock and waveform tick in LiveWaveform, not here,
+  // so the chat does not re-render with them.
   const [recordSince, setRecordSince] = useState<number | null>(null);
-  const [now, setNow] = useState(() => Date.now());
   // Words heard so far while recording, when live voice text is on.
   const [heard, setHeard] = useState("");
-  const [levels, setLevels] = useState<number[]>([]);
   const recording = useRef(false);
-
-  useEffect(() => {
-    if (voice !== "recording") return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [voice]);
 
   // Live voice text: ask again only after each answer, so one preview runs at a time.
   useEffect(() => {
@@ -51,21 +44,6 @@ export function useVoice({ t, liveText, blocked, send, notify }: Options) {
     timer = setTimeout(() => { void poll(); }, LIVE_VOICE_MS);
     return () => { active = false; clearTimeout(timer); };
   }, [voice, liveText]);
-
-  // The recording bar's waveform follows the microphone; asked again only after each answer.
-  useEffect(() => {
-    if (voice !== "recording") { setLevels([]); return; }
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = async () => {
-      const next = await voiceLevels().catch(() => null);
-      if (!active) return;
-      if (next) setLevels(next);
-      timer = setTimeout(() => { void poll(); }, LEVELS_MS);
-    };
-    void poll();
-    return () => { active = false; clearTimeout(timer); };
-  }, [voice]);
 
   // Leaving the panel drops an unfinished recording; nothing is kept.
   useEffect(() => () => { if (recording.current) void voiceCancel(); }, []);
@@ -89,7 +67,6 @@ export function useVoice({ t, liveText, blocked, send, notify }: Options) {
       recording.current = true;
       setHeard("");
       setRecordSince(Date.now());
-      setNow(Date.now());
       setVoice("recording");
       return;
     }
@@ -110,11 +87,14 @@ export function useVoice({ t, liveText, blocked, send, notify }: Options) {
     reset();
   };
 
-  const listened = recordSince ? Math.max(0, Math.floor((now - recordSince) / 1000)) : 0;
-  // The backend ends pw-record at the limit itself; stop here too, so the words still arrive.
+  // The backend ends the recorder at the limit itself; stop here too, so the words still arrive.
+  const talkRef = useRef(talk);
+  talkRef.current = talk;
   useEffect(() => {
-    if (voice === "recording" && listened >= VOICE_MAX_SECONDS) void talk();
-  }, [voice, listened]);
+    if (voice !== "recording" || recordSince === null) return;
+    const timer = setTimeout(() => { void talkRef.current(); }, Math.max(0, recordSince + VOICE_MAX_SECONDS * 1000 - Date.now()));
+    return () => clearTimeout(timer);
+  }, [voice, recordSince]);
 
-  return { voice, heard, levels, listened, talk, discard };
+  return { voice, heard, recordSince, talk, discard };
 }

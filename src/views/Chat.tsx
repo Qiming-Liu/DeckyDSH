@@ -1,11 +1,11 @@
 import { FileSelectionType, openFilePicker, toaster } from "@decky/api";
 import { DialogButton, Focusable, GamepadButton, Navigation, quickAccessMenuClasses } from "@decky/ui";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   chatAnswer, chatCancel, chatDelete, chatList, chatNew, ChatItem, ChatMeta, chatPrepare, chatRelease, chatSend,
   ChatSnapshot, chatSnapshot, chatUpdate, getSettings, Permission, saveSettings, Settings, testNotice, acknowledgeTestNotice,
 } from "../utils/backend";
-import { basename, blocks, contextUsed, copyText, errorText, minutes, shortModel } from "../utils/chat";
+import { basename, blocks, contextUsed, copyText, errorText, shortModel, Tool } from "../utils/chat";
 import { setPanelVisible } from "../utils/panel";
 import { PLUGIN_NAME, useT } from "../utils/i18n";
 import { SETTINGS_ROUTE } from "../utils/routes";
@@ -13,7 +13,7 @@ import { colors, mono } from "../utils/theme";
 import { Item, WorkBlock } from "./chat/Messages";
 import { usePanelSize } from "./chat/usePanelSize";
 import { useVoice } from "./chat/useVoice";
-import { Glyph, Icon, IconButton, ICONS, MenuEntry, PanelDialog, PanelDialogSpec, Popover, RoundButton, Waveform } from "./chat/widgets";
+import { Elapsed, Glyph, Icon, IconButton, ICONS, LiveWaveform, MenuEntry, PanelDialog, PanelDialogSpec, Popover, RoundButton } from "./chat/widgets";
 
 type Full = Extract<ChatSnapshot, { busy: boolean }>;
 const POLL_BUSY_MS = 400;
@@ -53,13 +53,16 @@ export default function Chat() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const [busySince, setBusySince] = useState<number | null>(null);
-  const [now, setNow] = useState(() => Date.now());
   const [menu, setMenu] = useState<"session" | "history" | "permission" | "add" | null>(null);
   const [dialog, setDialog] = useState<PanelDialogSpec | null>(null);
   const ask = (title: string, body: string, danger = false) => new Promise<boolean>(resolve => {
     setDialog({ title, body, danger, onClose: ok => { setDialog(null); resolve(ok); } });
   });
   const version = useRef(0);
+  // The chat on screen and its snapshot, for merging partial snapshots in refresh().
+  const currentRef = useRef<string | null>(null);
+  currentRef.current = current;
+  const shownRef = useRef<{ id: string; snapshot: Full } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   // Steam draws its own scrollbar with arrow buttons and hides it when idle, so the panel draws one that is always there.
@@ -81,12 +84,23 @@ export default function Chat() {
     return result.ok ? result.value : [];
   };
 
-  const refresh = async (id: string, force = false) => {
+  const refresh = async (id: string, force = false): Promise<void> => {
     const result = await chatSnapshot(id, force ? 0 : version.current);
     if (!result.ok) { setError(errorText(t, result)); return; }
-    if (result.value.unchanged) return;
-    version.current = result.value.version;
-    setSnapshot(result.value);
+    const value = result.value;
+    // An answer for a chat no longer on screen changes nothing.
+    if (value.unchanged || id !== currentRef.current) return;
+    let next: Full = value;
+    if (value.from !== undefined) {
+      const shown = shownRef.current;
+      // Partial answers build on the snapshot on screen; without a matching one, ask for all.
+      if (!shown || shown.id !== id || value.from > shown.snapshot.items.length) return refresh(id, true);
+      // Unchanged items keep their objects, so their components skip re-rendering.
+      next = { ...value, items: shown.snapshot.items.slice(0, value.from).concat(value.items) };
+    }
+    version.current = value.version;
+    shownRef.current = { id, snapshot: next };
+    setSnapshot(next);
   };
 
   // With no chat to show, a new one opens straight away, so the model is on screen
@@ -113,6 +127,7 @@ export default function Chat() {
 
   useEffect(() => {
     version.current = 0;
+    shownRef.current = null;
     setSnapshot(null);
     setOpen({});
     setSending(null);
@@ -125,10 +140,9 @@ export default function Chat() {
   }, [current]);
 
   useEffect(() => {
+    // The running clock ticks in <Elapsed>, so the chat does not re-render every second.
     if (!snapshot?.busy) { setBusySince(null); return; }
     setBusySince(previous => previous ?? Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
   }, [snapshot?.busy]);
 
   useEffect(() => {
@@ -267,7 +281,7 @@ export default function Chat() {
     { label: t("addConnector"), icon: ICONS.plug, disabled: true },
   ];
 
-  const { voice, heard, levels, listened, talk, discard } = useVoice({
+  const { voice, heard, recordSince, talk, discard } = useVoice({
     t, liveText: settings?.live_voice_text ?? true, blocked: busy || sending !== null, send, notify: setNotice,
   });
   const pending = snapshot?.items.find((item): item is Extract<ChatItem, { kind: "permission" }> =>
@@ -288,8 +302,17 @@ export default function Chat() {
   const yAction = pending ? () => answer(false) : busy ? stop : listening ? discard : () => { void startChat(); };
   const xLabel = pending ? t("chatAllow") : listening ? t("voiceSend") : t("voiceTalk");
   const yLabel = pending ? t("chatReject") : busy ? t("chatStop") : listening ? t("cancel") : t("padNewChat");
-  const elapsed = busySince ? Math.max(0, Math.floor((now - busySince) / 1000)) : 0;
-  const clock = minutes(elapsed);
+  // Stable callbacks and memoized blocks let unchanged messages skip re-rendering.
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  const onAnswer = useCallback((request: string, allow: boolean) => {
+    const id = currentRef.current;
+    if (id) void chatAnswer(id, request, allow).then(() => refreshRef.current(id));
+  }, []);
+  const onToggle = useCallback((index: number) => setOpen(previous => ({ ...previous, [index]: !(previous[index] ?? false) })), []);
+  const items = snapshot?.items;
+  const shownBlocks = useMemo(() => items ? blocks(items) : [], [items]);
+  const tools = useMemo(() => new Map((items ?? []).filter((item): item is Tool => item.kind === "tool").map(tool => [tool.id, tool])), [items]);
   const used = contextUsed(snapshot?.usage);
   const model = shortModel(snapshot?.model ?? meta?.model ?? "");
   const modelLine = [used, model].filter(Boolean).join(" · ");
@@ -325,11 +348,11 @@ export default function Chat() {
       <Focusable ref={list} className="dsh-list" onScroll={updateBar} style={{ height: "100%", display: "flex", flexDirection: "column", gap: 8 }}>
         {!snapshot || snapshot.items.length === 0
           ? <div style={{ color: colors.muted, fontSize: 13 }}>{t("chatEmpty")}</div>
-          : blocks(snapshot.items).map(block => block.type === "work"
+          : shownBlocks.map(block => block.type === "work"
             ? <WorkBlock key={block.index} t={t} block={block} live={busy && block.last}
-              open={open[block.index] ?? false} onToggle={() => setOpen(previous => ({ ...previous, [block.index]: !(previous[block.index] ?? false) }))} />
-            : <Item key={block.index} t={t} item={block.item} items={snapshot.items}
-              onAnswer={allow => { if (current && block.item.kind === "permission") void chatAnswer(current, block.item.request, allow).then(() => refresh(current)); }} />)}
+              open={open[block.index] ?? false} onToggle={onToggle} />
+            : <Item key={block.index} t={t} item={block.item}
+              tool={block.item.kind === "permission" && block.item.tool ? tools.get(block.item.tool) : undefined} onAnswer={onAnswer} />)}
         {sending !== null && <>
           <div style={{ alignSelf: "flex-end", maxWidth: "88%", background: "rgba(26,159,255,.18)", border: "1px solid rgba(124,196,255,.25)", borderRadius: 10, padding: "6px 10px", whiteSpace: "pre-wrap", overflowWrap: "anywhere", opacity: .7 }}>{sending}</div>
           <div style={{ color: colors.accentText, fontSize: 13 }}>{t("chatSending")}</div>
@@ -363,7 +386,7 @@ export default function Chat() {
         </div>
         {busy
           ? <div role="status" style={{ flex: 1, minWidth: 0, height: 40, boxSizing: "border-box", borderRadius: 20, background: "rgba(255,255,255,.06)", padding: "0 5px 0 12px", display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: colors.muted }}>
-            <span style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{pending ? t("chatWaiting") : t("chatRunning")} · {clock}</span>
+            <span style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{pending ? t("chatWaiting") : t("chatRunning")} · <Elapsed since={busySince} /></span>
             {!pending && <span style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 3, fontSize: 11, color: colors.soft }}><Glyph letter="Y" /> {t("chatStop")}</span>}
             <RoundButton label={t("chatStop")} background={colors.danger} color={colors.text} size={30} onClick={stop}>
               <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" />
@@ -372,7 +395,7 @@ export default function Chat() {
           : listening
             // Recording: a red bar with the live waveform, a round ✕ (Y) to drop it, Send (X).
             ? <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 6 }}>
-              <Waveform levels={levels} time={minutes(listened)} label={t("voiceRecording")} />
+              <LiveWaveform since={recordSince} label={t("voiceRecording")} />
               <RoundButton label={t("cancel")} background={colors.button} color={colors.text} size={36} onClick={discard}>
                 <path d="M6 6l12 12M18 6 6 18" />
               </RoundButton>

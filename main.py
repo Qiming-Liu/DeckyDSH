@@ -67,6 +67,15 @@ async def _voice_call(function, *args) -> dict:
         return {"ok": False, "error": error.code, "detail": str(error)[:300]}
 
 
+def _check_recorder() -> None:
+    """Find the microphone recorder that works here before the player reaches for it."""
+    try:
+        name = RECORDER.check()
+        decky.logger.info("voice recorder: %s", name or "none recorded")
+    except Exception:  # noqa: BLE001 - a failed check only means recording picks the first installed recorder
+        decky.logger.exception("voice recorder check failed")
+
+
 # Decky stops a plugin with SIGTERM and then closes its socket. Once the socket
 # is closed, Decky's read loop in this process (decky-loader 3.3.1) spins
 # without yielding, so neither Decky's own SIGTERM callback nor an await in
@@ -189,7 +198,10 @@ class Plugin:
         return await _chat_call(CHAT.list)
 
     async def chat_new(self) -> dict:
-        return await _chat_call(CHAT.new)
+        result = await _chat_call(CHAT.new)
+        if result["ok"]:
+            asyncio.get_running_loop().run_in_executor(None, _check_recorder)
+        return result
 
     async def chat_snapshot(self, session_id: str, version: int) -> dict:
         return await _chat_call(CHAT.snapshot, session_id, version)

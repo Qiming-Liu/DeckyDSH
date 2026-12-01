@@ -1,5 +1,5 @@
 import { DialogButton, Focusable } from "@decky/ui";
-import { CSSProperties } from "react";
+import { CSSProperties, memo } from "react";
 import { ChatItem } from "../../utils/backend";
 import { Block, capitalize, Tool } from "../../utils/chat";
 import { useT } from "../../utils/i18n";
@@ -9,12 +9,21 @@ import { Glyph, Icon } from "./widgets";
 
 type T = ReturnType<typeof useT>;
 
-/** A folded run of commands and thoughts; closed until the player opens it, even while it runs. */
-export function WorkBlock({ t, block, live, open, onToggle }: { t: T; block: Extract<Block, { type: "work" }>; live: boolean; open: boolean; onToggle: () => void }) {
+type Work = Extract<Block, { type: "work" }>;
+type WorkProps = { t: T; block: Work; live: boolean; open: boolean; onToggle: (index: number) => void };
+
+const sameItems = <V,>(a: V[], b: V[]) => a.length === b.length && a.every((value, index) => value === b[index]);
+
+/**
+ * A folded run of commands and thoughts; closed until the player opens it, even while it runs.
+ * blocks() builds new block objects on every snapshot, so the block counts as unchanged
+ * while its tools are the same objects and its thoughts the same text.
+ */
+export const WorkBlock = memo(function WorkBlock({ t, block, live, open, onToggle }: WorkProps) {
   const failed = block.tools.some(tool => tool.status === "failed");
   const label = block.tools.length ? t("chatRanCommands", { count: String(block.tools.length) }) : t("chatThought");
   return <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-    <DialogButton className="dsh-btn" onClick={onToggle}
+    <DialogButton className="dsh-btn" onClick={() => onToggle(block.index)}
       style={{ width: "auto", minWidth: 0, alignSelf: "flex-start", height: 26, padding: "0 6px", background: "transparent", color: failed ? colors.danger : colors.muted, fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
       <Icon size={14}><path d="m4 7 5 5-5 5M12 19h8" /></Icon>{live ? `${label} …` : label}
       <Icon size={13}>{open ? <path d="m6 9 6 6 6-6" /> : <path d="m9 6 6 6-6 6" />}</Icon>
@@ -24,7 +33,9 @@ export function WorkBlock({ t, block, live, open, onToggle }: { t: T; block: Ext
       {block.tools.map(tool => <ToolRow key={tool.id} tool={tool} />)}
     </div>}
   </div>;
-}
+}, (before, after) => before.t === after.t && before.live === after.live && before.open === after.open
+  && before.onToggle === after.onToggle && before.block.index === after.block.index
+  && sameItems(before.block.tools, after.block.tools) && sameItems(before.block.thoughts, after.block.thoughts));
 
 function ToolRow({ tool }: { tool: Tool }) {
   const running = tool.status !== "completed" && tool.status !== "failed";
@@ -35,8 +46,11 @@ function ToolRow({ tool }: { tool: Tool }) {
   </Focusable>;
 }
 
-/** One message, approval or notice in the chat. */
-export function Item({ t, item, items, onAnswer }: { t: T; item: ChatItem; items: ChatItem[]; onAnswer: (allow: boolean) => void }) {
+/**
+ * One message, approval or notice in the chat. `tool` is the command an approval is for.
+ * Re-rendered only when its own item changes: unchanged items keep their objects across polls.
+ */
+export const Item = memo(function Item({ t, item, tool, onAnswer }: { t: T; item: ChatItem; tool?: Tool; onAnswer: (request: string, allow: boolean) => void }) {
   switch (item.kind) {
     case "user":
       return <Focusable className="dsh-msg" onActivate={() => undefined} style={{ alignSelf: "flex-end", maxWidth: "88%", background: "rgba(26,159,255,.18)", border: "1px solid rgba(124,196,255,.25)", borderRadius: 10, padding: "6px 10px", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
@@ -46,7 +60,6 @@ export function Item({ t, item, items, onAnswer }: { t: T; item: ChatItem; items
     case "assistant":
       return <div style={{ fontSize: 14, lineHeight: 1.6 }}><Markdown text={item.text} focusable /></div>;
     case "permission": {
-      const tool = items.find((entry): entry is Tool => entry.kind === "tool" && entry.id === item.tool);
       if (item.state !== "pending") {
         const label = item.state === "allowed" ? t("chatAllowed") : item.state === "rejected" ? t("chatRejected") : t("chatExpired");
         return <div style={{ fontSize: 12, color: colors.muted }}>{t("chatApprove")} · {label}</div>;
@@ -58,8 +71,8 @@ export function Item({ t, item, items, onAnswer }: { t: T; item: ChatItem; items
         </div>
         {tool && <code style={{ ...mono, fontSize: 12, background: "rgba(0,0,0,.35)", borderRadius: 3, padding: "4px 6px", color: colors.soft, overflowWrap: "anywhere" }}>{tool.input || tool.title}</code>}
         <Focusable flow-children="horizontal" style={{ display: "flex", gap: 6 }}>
-          <DialogButton className="dsh-btn" style={{ flex: 1, minWidth: 0, height: 34, padding: 0, background: colors.soft, color: "#0e141b", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }} onClick={() => onAnswer(true)}><Glyph letter="X" dark size={16} />{t("chatAllow")}</DialogButton>
-          <DialogButton className="dsh-btn" style={{ flex: 1, minWidth: 0, height: 34, padding: 0, background: colors.button, color: colors.text, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }} onClick={() => onAnswer(false)}><Glyph letter="Y" size={16} />{t("chatReject")}</DialogButton>
+          <DialogButton className="dsh-btn" style={{ flex: 1, minWidth: 0, height: 34, padding: 0, background: colors.soft, color: "#0e141b", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }} onClick={() => onAnswer(item.request, true)}><Glyph letter="X" dark size={16} />{t("chatAllow")}</DialogButton>
+          <DialogButton className="dsh-btn" style={{ flex: 1, minWidth: 0, height: 34, padding: 0, background: colors.button, color: colors.text, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }} onClick={() => onAnswer(item.request, false)}><Glyph letter="Y" size={16} />{t("chatReject")}</DialogButton>
         </Focusable>
       </div>;
     }
@@ -71,4 +84,4 @@ export function Item({ t, item, items, onAnswer }: { t: T; item: ChatItem; items
     default:
       return null;
   }
-}
+});

@@ -132,10 +132,12 @@ class RecorderTest(unittest.TestCase):
             '{"fingerprint": "%s"}' % voice.fingerprint(self.manifest, "linux-x64"), encoding="utf-8")
         self.commands = []
         self.frames = 1600
+        self.frames_for = {}
 
     def popen(self, argv, **kwargs):
         self.commands.append(argv)
-        self.process = FakeProcess(paths.VOICE_DIR / "recording.wav", self.frames)
+        frames = self.frames_for.get(Path(argv[0]).name, self.frames)
+        self.process = FakeProcess(Path(argv[-1]), frames)
         return self.process
 
     def fake_run(self, argv, **kwargs):
@@ -143,7 +145,8 @@ class RecorderTest(unittest.TestCase):
         return subprocess.CompletedProcess(argv, 0, "0.1 -- 0.9: 你好\n", "")
 
     def recorder(self):
-        return voice.Recorder(self.manifest, self.popen, self.fake_run, lambda name, path: f"/usr/bin/{name}", "linux-x64")
+        return voice.Recorder(self.manifest, self.popen, self.fake_run, lambda name, path: f"/usr/bin/{name}", "linux-x64",
+                              sleep=lambda seconds: None)
 
     def test_levels_follow_the_end_of_the_recording(self):
         recorder = self.recorder()
@@ -190,6 +193,45 @@ class RecorderTest(unittest.TestCase):
         with self.assertRaises(voice.VoiceError) as caught:
             recorder.stop()
         self.assertEqual(caught.exception.code, "record")
+        self.assertEqual(len(self.commands), 1)
+
+    def test_parec_or_arecord_record_when_pw_record_is_missing(self):
+        for missing, expected in ((("pw-record",), "parec"), (("pw-record", "parec"), "arecord")):
+            have = lambda name, path, missing=missing: None if name in missing else f"/usr/bin/{name}"
+            command = voice.recorder_command(Path("/tmp/r.wav"), have, "/usr/bin")
+            self.assertEqual(Path(command[0]).name, expected)
+            self.assertEqual(command[-1], str(Path("/tmp/r.wav")))
+        self.assertIsNone(voice.recorder_command(Path("/tmp/r.wav"), lambda name, path: None, "/usr/bin"))
+
+    def test_check_keeps_the_first_recorder_that_records(self):
+        # pw-record is installed but writes nothing, as when it cannot reach PipeWire.
+        self.frames_for = {"pw-record": 0}
+        recorder = self.recorder()
+        self.assertEqual(recorder.check(), "parec")
+        self.assertEqual([Path(command[0]).name for command in self.commands], ["pw-record", "parec"])
+        self.assertTrue(all(command[-1].endswith("probe.wav") for command in self.commands))
+        self.assertFalse((paths.VOICE_DIR / "probe.wav").exists())
+        recorder.start()
+        self.assertEqual(Path(self.commands[-1][0]).name, "parec")
+        recorder.cancel()
+
+    def test_without_a_working_recorder_recording_uses_the_first_installed(self):
+        self.frames = 0
+        recorder = self.recorder()
+        self.assertIsNone(recorder.check())
+        self.assertEqual(len(self.commands), len(voice.RECORDERS))
+        recorder.start()
+        self.assertEqual(Path(self.commands[-1][0]).name, "pw-record")
+        recorder.cancel()
+
+    def test_check_needs_the_install_and_waits_out_a_recording(self):
+        recorder = self.recorder()
+        recorder.start()
+        self.assertIsNone(recorder.check())
+        self.assertEqual(len(self.commands), 1)
+        recorder.cancel()
+        (paths.VOICE_DIR / voice.MARKER).unlink()
+        self.assertIsNone(recorder.check())
         self.assertEqual(len(self.commands), 1)
 
     def test_recording_needs_the_install(self):

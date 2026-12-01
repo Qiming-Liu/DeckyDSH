@@ -109,7 +109,9 @@ export type ChatItem =
 
 export type ChatSnapshot =
   | { version: number; unchanged: true }
-  | { version: number; unchanged?: false; busy: boolean; title: string; items: ChatItem[]; usage: { used: number; size: number } | null; model: string; preset: Permission; starred: boolean };
+  // With `from`, `items` holds only the items from that index on; the ones before it
+  // are unchanged since the version the poll sent.
+  | { version: number; unchanged?: false; busy: boolean; title: string; items: ChatItem[]; from?: number; usage: { used: number; size: number } | null; model: string; preset: Permission; starred: boolean };
 
 export const chatList = callable<[], ChatResult<ChatMeta[]>>("chat_list");
 export const chatNew = callable<[], ChatResult<ChatMeta>>("chat_new");
@@ -132,7 +134,7 @@ export interface VoiceStatus {
   recording: boolean;
 }
 
-/** Longest recording; the backend stops pw-record itself at the same limit (voice.MAX_SECONDS). */
+/** Longest recording; the backend stops the recorder itself at the same limit (voice.MAX_SECONDS). */
 export const VOICE_MAX_SECONDS = 120;
 export const voiceStatus = callable<[], VoiceStatus>("voice_status");
 export const voiceInstallStart = callable<[], InstallState>("voice_install_start");
