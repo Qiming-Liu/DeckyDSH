@@ -187,6 +187,10 @@ class Plugin:
         CHAT.restart()
         return values
 
+    async def clear_activity(self) -> None:
+        """Settings > Safety: forget the activity record but keep recording."""
+        await asyncio.to_thread(ACTIVITY.clear)
+
     # Settings > Skills: shipped skills are turned off through the settings, the
     # player's own by moving their folder; a change applies from dsh's next start.
     async def skills_list(self) -> list:

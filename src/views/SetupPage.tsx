@@ -1,290 +1,242 @@
-import { DialogButton, Focusable, Navigation, TextField, ToggleField } from "@decky/ui";
+import { DialogButton, Focusable, Navigation, TextField } from "@decky/ui";
 import { CSSProperties, ReactNode, useEffect, useRef, useState } from "react";
 import {
-  addApiKey, cancelInstall, DEEPSEEK, getInstallState, getSettings, getStatus, InstallState, KeyCheck, listProviders, Permission,
-  ProviderInfo, RuntimeStatus, saveSettings, Settings, startInstall, voiceInstallCancel, voiceInstallStart, voiceInstallState,
-  keyHandoffStart, keyHandoffState, KeyHandoffState, keyHandoffStop,
+  addApiKey, DEEPSEEK, getInstallState, getSettings, getStatus, InstallState, KeyCheck, keyHandoffStart, keyHandoffState,
+  KeyHandoffState, keyHandoffStop, listProviders, Permission, ProviderInfo, RuntimeStatus, saveSettings, Settings, startInstall,
+  voiceInstallStart, voiceInstallState,
 } from "../utils/backend";
 import { megabytes } from "../utils/format";
 import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
 import { takeSetupProvider, takeSetupStartOver } from "../utils/routes";
-import QrCode from "./QrCode";
 import { buttonStyle, colors, FOCUS_CSS, FOOTER, mono, STATUS_BAR } from "../utils/theme";
-import {
-  BanIcon, CheckIcon, ChipIcon, DownloadIcon, FlagIcon, FolderIcon, GlobeIcon, HandIcon, KeyIcon, LockIcon, MicIcon,
-  PackageIcon, PhoneIcon, ShieldIcon, TerminalIcon,
-} from "./icons";
+import { Actions, modelLabel, PermissionCards } from "./common";
+import { CheckIcon, ChevronRightIcon, PhoneIcon } from "./icons";
+import QrCode from "./QrCode";
+import { Row, RowGroup } from "./shell";
 
-type Step = "key" | "download" | "voice" | "safety" | "done";
+type Step = "key" | "approval" | "done";
 type T = ReturnType<typeof useT>;
-const STEPS: Step[] = ["key", "download", "voice", "safety", "done"];
+const STEPS: Step[] = ["key", "approval", "done"];
 const RUNNING = new Set(["downloading", "verifying", "unpacking", "testing"]);
-const POLL_MS = 500;
+const POLL_MS = 1000;
 // bIsPassword alone leaves the key readable on screen; the input type hides it.
 const PASSWORD = { type: "password" } as object;
 
-const STEP_ICONS: Record<Step, typeof KeyIcon> = {
-  key: KeyIcon, download: DownloadIcon, voice: MicIcon, safety: ShieldIcon, done: FlagIcon,
-};
-
 /** Voice is the only input, so it is required wherever this CPU can run it. */
 const voiceReady = (status: RuntimeStatus) => status.voice_installed || !status.voice_supported;
+const componentsReady = (status: RuntimeStatus) => status.installed && voiceReady(status);
 
-/** The first step after the key that still needs doing. */
-function stepAfterKey(status: RuntimeStatus): Step {
-  if (!status.installed) return "download";
-  return voiceReady(status) ? "safety" : "voice";
-}
-
-function firstStep(status: RuntimeStatus): Step {
-  return status.has_api_key ? stepAfterKey(status) : "key";
-}
-
-/** The full-screen first-run wizard: API key, runtime, speech recognition, approval defaults. */
+/**
+ * The full-screen first-run wizard. The runtime and speech recognition download in
+ * the background from the moment it opens, so the steps are only the two choices a
+ * player makes (which model, how actions are approved) and the end.
+ */
 export default function SetupPage() {
   const t = useT();
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
   const [step, setStep] = useState<Step>("key");
-  // Settings' "first-time setup" button starts at the key even when everything is done.
+  const [furthest, setFurthest] = useState(0);
+  // Settings opens setup at the key even when everything is done.
   const [startOver] = useState(takeSetupStartOver);
 
-  const refresh = async (advance: boolean) => {
+  const go = (next: Step) => {
+    setStep(next);
+    setFurthest(current => Math.max(current, STEPS.indexOf(next)));
+  };
+  const refresh = async () => {
     const next = await getStatus();
     setStatus(next);
-    if (advance) setStep(startOver ? "key" : firstStep(next));
     return next;
   };
-  useEffect(() => { void refresh(true); }, []);
+  useEffect(() => { void refresh().then(next => go(startOver || !next.has_api_key ? "key" : "approval")); }, []);
+  const downloads = useDownloads(status, () => { void refresh(); });
 
   return <div style={{
     height: "100%", boxSizing: "border-box", paddingTop: STATUS_BAR, display: "flex",
     background: "linear-gradient(180deg, #0e141b 0%, #151c24 100%)", color: colors.text,
   }}>
     <style>{FOCUS_CSS}</style>
-    <StepList t={t} step={step} status={status} onSelect={setStep} />
-    <div style={{ flex: 1, minWidth: 0, padding: `26px 36px ${FOOTER + 16}px`, display: "flex", flexDirection: "column", gap: 14, overflowY: "auto" }}>
+    <StepRail t={t} step={step} furthest={furthest} status={status} downloads={downloads} onSelect={go} />
+    <div style={{ flex: 1, minWidth: 0, padding: `26px 36px ${FOOTER + 14}px`, display: "flex", flexDirection: "column", gap: 16, overflowY: "auto" }}>
       {!status ? <div>{t("checking")}</div>
-        : step === "key" ? <KeyStep t={t}
-          onNext={async () => setStep(stepAfterKey(await refresh(false)))} />
-        : step === "download" ? <DownloadStep t={t} status={status} onBack={() => setStep("key")}
-          onDone={async () => { await refresh(false); setStep("voice"); }} />
-        : step === "voice" ? <VoiceStep t={t} status={status} onBack={() => setStep("download")}
-          onDone={async () => { await refresh(false); setStep("safety"); }} />
-        : step === "safety" ? <SafetyStep t={t} onBack={() => setStep("voice")} onNext={() => setStep("done")} />
-        : <DoneStep t={t} status={status} />}
+        : step === "key" ? <KeyStep t={t} onNext={async () => { await refresh(); go("approval"); }} />
+        : step === "approval" ? <ApprovalStep t={t} onBack={() => go("key")} onNext={() => go("done")} />
+        : <DoneStep t={t} status={status} downloads={downloads} onBack={() => go("approval")} />}
     </div>
   </div>;
 }
 
-/**
- * The steps on the left. Once setup is complete every step can be opened again from
- * here; before that, the finished steps and the first unfinished one can.
- */
-function StepList({ t, step, status, onSelect }: { t: T; step: Step; status: RuntimeStatus | null; onSelect: (step: Step) => void }) {
-  const labels: Record<Step, string> = { key: t("stepKey"), download: t("stepDownload"), voice: t("stepVoice"), safety: t("stepSafety"), done: t("stepDone") };
-  const current = STEPS.indexOf(step);
-  const complete = !!status && status.has_api_key && status.installed && voiceReady(status);
-  const reachable = status ? (complete ? STEPS.length - 1 : STEPS.indexOf(firstStep(status))) : -1;
-  return <div style={{ width: 296, flexShrink: 0, background: "rgba(0,0,0,.18)", paddingTop: 22 }}>
-    <div style={{ padding: "0 32px", fontSize: 14, color: colors.muted }}>{PLUGIN_NAME}</div>
-    <div style={{ padding: "0 32px", marginTop: 4, fontSize: 24, fontWeight: 700 }}>{t("setupPageTitle")}</div>
-    <div style={{ padding: "0 32px", fontSize: 14, color: colors.muted }}>{t("setupDuration")}</div>
-    <Focusable flow-children="column" style={{ margin: "22px 0 0", display: "flex", flexDirection: "column" }}>
-      {STEPS.map((id, index) => {
-        const active = index === current;
-        // A skipped key step is not done; the runtime and key are checked, not assumed.
-        const done = id === "download" ? !!status?.installed : id === "key" ? !!status?.has_api_key
-          : id === "voice" ? !!status && voiceReady(status) : complete ? id === "safety" || step === "done" : index < current;
-        const open = index <= reachable;
-        const StepIcon = STEP_ICONS[id];
-        return <DialogButton key={id} className="dsh-row" disabled={!open} focusable={open} onClick={() => onSelect(id)} style={{
-          width: "100%", minWidth: 0, height: 52, padding: 0, borderRadius: 0, textAlign: "left",
-          display: "flex", alignItems: "center", gap: 16, fontSize: 19,
-          paddingLeft: active ? 29 : 32, borderLeft: active ? `3px solid ${colors.accent}` : "none",
-          background: active ? "linear-gradient(90deg, rgba(26,159,255,.32), rgba(26,159,255,0))" : "transparent",
-          color: active || done ? colors.text : colors.muted, opacity: 1,
-        }}>
-          <span style={{
-            width: 30, height: 30, borderRadius: "50%", boxSizing: "border-box", flex: "0 0 auto",
-            display: "flex", alignItems: "center", justifyContent: "center",
-            border: `2px solid ${done || active ? colors.accent : colors.dim}`,
-            background: done ? colors.accent : "transparent", color: done ? "#0e141b" : active ? colors.accentText : colors.muted,
-          }}>{done ? <CheckIcon size={16} /> : <StepIcon size={15} />}</span>{labels[id]}
-        </DialogButton>;
-      })}
-    </Focusable>
-  </div>;
+type Kind = "runtime" | "voice";
+
+interface Downloads {
+  runtime: InstallState | null;
+  voice: InstallState | null;
+  retry: (kind: Kind) => void;
 }
 
 /**
- * A download step moves on by itself only when a download finishes while it is open;
- * opened again after installing, it shows Next instead of bouncing forward.
+ * Starts the runtime download as the wizard opens and speech recognition after it,
+ * and follows both. Each starts by itself once; after an error or a pause the
+ * player retries from the download card.
  */
-function useFinished(running: boolean, phase: string | undefined, onDone: () => void) {
-  const ran = useRef(false);
-  useEffect(() => { if (running) ran.current = true; }, [running]);
-  useEffect(() => { if (phase === "done" && ran.current) onDone(); }, [phase]);
+function useDownloads(status: RuntimeStatus | null, onFinished: () => void): Downloads {
+  const [runtime, setRuntime] = useState<InstallState | null>(null);
+  const [voice, setVoice] = useState<InstallState | null>(null);
+  const started = useRef({ runtime: false, voice: false });
+  const supported = !!status?.supported;
+  const voiceSupported = !!status?.voice_supported;
+
+  useEffect(() => {
+    if (!supported) return;
+    let live = true;
+    const tick = async () => {
+      const [nextRuntime, nextVoice] = await Promise.all([getInstallState(), voiceSupported ? voiceInstallState() : Promise.resolve(null)]);
+      if (live) { setRuntime(nextRuntime); setVoice(nextVoice); }
+    };
+    void tick();
+    const timer = setInterval(() => { void tick(); }, POLL_MS);
+    return () => { live = false; clearInterval(timer); };
+  }, [supported, voiceSupported]);
+
+  useEffect(() => {
+    if (!status || !runtime) return;
+    if (!status.installed && runtime.phase === "idle" && !started.current.runtime) {
+      started.current.runtime = true;
+      void startInstall().then(setRuntime);
+      return;
+    }
+    // Speech recognition waits for the runtime, so the bigger download finishes first.
+    if (RUNNING.has(runtime.phase) || !voice || !status.voice_supported || status.voice_installed) return;
+    if (voice.phase === "idle" && !started.current.voice) {
+      started.current.voice = true;
+      void voiceInstallStart().then(setVoice);
+    }
+  }, [status, runtime?.phase, voice?.phase]);
+
+  // A finished download changes what the status says is installed.
+  useEffect(() => { if (runtime?.phase === "done") onFinished(); }, [runtime?.phase]);
+  useEffect(() => { if (voice?.phase === "done") onFinished(); }, [voice?.phase]);
+
+  const retry = (kind: Kind) => {
+    if (kind === "runtime") void startInstall().then(setRuntime);
+    else void voiceInstallStart().then(setVoice);
+  };
+  return { runtime, voice, retry };
+}
+
+/** One download's state in words, with how far it got. */
+function downloadText(t: T, kind: Kind, state: InstallState | null, installed: boolean, size: number) {
+  const done = megabytes(state?.done ?? 0);
+  const total = megabytes(state?.total || size);
+  if (!state || (installed && !RUNNING.has(state.phase) && state.phase !== "error")) return installed ? t("phaseDone") : t("dlQueued");
+  switch (state.phase) {
+    case "idle": return t("dlQueued");
+    case "downloading": return `${done} / ${total}`;
+    case "verifying": return t("phaseVerifying");
+    case "unpacking": return t("phaseUnpacking");
+    case "testing": return t(kind === "voice" ? "voicePhaseTesting" : "phaseTesting");
+    case "done": return t("phaseDone");
+    case "cancelled": return t("phaseCancelled", { done, total });
+    // Unpacking needs room for the archive and what comes out of it.
+    default: return kind === "voice" && state.error === "smoke" ? t("voiceErrorSmoke")
+      : t(`error${capitalize(state.error ?? "unexpected")}` as Parameters<T>[0], { size: megabytes(size * (kind === "voice" ? 2 : 3)) });
+  }
+}
+
+function capitalize(text: string) { return text.charAt(0).toUpperCase() + text.slice(1); }
+
+/** A download's name, state and bar; a failed or paused one offers Retry. */
+function DownloadRow({ t, kind, label, state, installed, size, onRetry, large }: {
+  t: T; kind: Kind; label: string; state: InstallState | null; installed: boolean; size: number; onRetry: () => void; large?: boolean;
+}) {
+  const failed = state?.phase === "error" || state?.phase === "cancelled";
+  const finished = (installed && !failed && !RUNNING.has(state?.phase ?? "")) || state?.phase === "done";
+  const percent = finished ? 100 : state?.total ? Math.min(100, Math.round(state.done / state.total * 100)) : 0;
+  return <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, fontSize: large ? 16 : 13, color: colors.soft }}>
+      <span>{label}</span>
+      <span style={{ ...mono, fontSize: large ? 13 : 11, color: failed ? colors.danger : finished ? colors.success : colors.muted, textAlign: "right" }}>
+        {downloadText(t, kind, state, installed, size)}
+      </span>
+    </div>
+    <div style={{ height: large ? 6 : 4, borderRadius: 3, background: "rgba(255,255,255,.08)", overflow: "hidden" }}>
+      <div style={{ width: `${percent}%`, height: "100%", background: failed ? colors.danger : finished ? colors.success : colors.accent }} />
+    </div>
+    {failed && <DialogButton className="dsh-btn" onClick={onRetry}
+      style={{ ...buttonStyle(), height: 30, fontSize: 13, padding: "0 12px", alignSelf: "flex-start" }}>{t("retry")}</DialogButton>}
+  </div>;
+}
+
+/** The runtime and, where this CPU runs it, speech recognition. */
+function DownloadRows({ t, status, downloads, large }: { t: T; status: RuntimeStatus; downloads: Downloads; large?: boolean }) {
+  return <>
+    <DownloadRow t={t} kind="runtime" label={t("doneRuntime")} state={downloads.runtime} installed={status.installed}
+      size={status.download_size ?? 0} onRetry={() => downloads.retry("runtime")} large={large} />
+    {status.voice_supported && <DownloadRow t={t} kind="voice" label={t("settingVoice")} state={downloads.voice} installed={status.voice_installed}
+      size={status.voice_download_size ?? 0} onRetry={() => downloads.retry("voice")} large={large} />}
+  </>;
+}
+
+/**
+ * The steps on the left and, under them, the downloads. Finished steps and the
+ * furthest one reached can be opened again.
+ */
+function StepRail({ t, step, furthest, status, downloads, onSelect }: {
+  t: T; step: Step; furthest: number; status: RuntimeStatus | null; downloads: Downloads; onSelect: (step: Step) => void;
+}) {
+  const labels: Record<Step, string> = { key: t("stepModel"), approval: t("stepApproval"), done: t("stepDone") };
+  const current = STEPS.indexOf(step);
+  const ready = !!status && componentsReady(status);
+  return <Focusable flow-children="column" style={{ width: 280, flexShrink: 0, background: "rgba(0,0,0,.18)", padding: `22px 0 ${FOOTER + 14}px`, display: "flex", flexDirection: "column", boxSizing: "border-box" }}>
+    <div style={{ padding: "0 28px", fontSize: 13, color: colors.muted }}>{PLUGIN_NAME}</div>
+    <div style={{ padding: "0 28px 18px", marginTop: 2, fontSize: 24, fontWeight: 700 }}>{t("setupPageTitle")}</div>
+    {STEPS.map((id, index) => {
+      const active = index === current;
+      const done = id === "key" ? !!status?.has_api_key : id === "done" ? ready && furthest >= index : index < furthest;
+      const open = index <= furthest;
+      return <DialogButton key={id} className="dsh-row" disabled={!open} focusable={open} onClick={() => onSelect(id)} style={{
+        width: "100%", minWidth: 0, height: 50, padding: 0, borderRadius: 0, textAlign: "left",
+        display: "flex", alignItems: "center", gap: 14, fontSize: 18,
+        paddingLeft: active ? 25 : 28, borderLeft: active ? `3px solid ${colors.accent}` : "none",
+        background: active ? "linear-gradient(90deg, rgba(26,159,255,.3), rgba(26,159,255,0))" : "transparent",
+        color: active || done ? colors.text : colors.muted, opacity: 1,
+      }}>
+        <span style={{
+          width: 28, height: 28, borderRadius: "50%", boxSizing: "border-box", flex: "0 0 auto",
+          display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14, fontWeight: 700,
+          border: `2px solid ${done || active ? colors.accent : colors.dim}`,
+          background: done ? colors.accent : "transparent", color: done ? "#0e141b" : active ? colors.accentText : colors.muted,
+        }}>{done ? <CheckIcon size={15} /> : index + 1}</span>{labels[id]}
+      </DialogButton>;
+    })}
+    {/* The last step shows the downloads itself while they run. */}
+    {status && !(step === "done" && !ready) && <Focusable flow-children="column" style={{
+      margin: "auto 16px 0", padding: "12px 14px", borderRadius: 6, background: "rgba(0,0,0,.28)", display: "flex", flexDirection: "column", gap: 10,
+    }}>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: colors.muted }}>
+        <span>{t("dlTitle")}</span>{!ready && <span>{t("dlNoWait")}</span>}
+      </div>
+      <DownloadRows t={t} status={status} downloads={downloads} />
+    </Focusable>}
+  </Focusable>;
 }
 
 const h1: CSSProperties = { margin: 0, fontSize: 28, fontWeight: 700 };
-const lead: CSSProperties = { margin: 0, color: colors.muted, maxWidth: 820 };
-const rowStyle: CSSProperties = { minHeight: 48, background: colors.row, padding: "6px 18px", display: "flex", alignItems: "center", gap: 12 };
-
-function Row({ icon, label, value, color, desc }: { icon?: ReactNode; label: string; value?: ReactNode; color?: string; desc?: string }) {
-  return <div style={rowStyle}>
-    {icon && <span style={{ display: "inline-flex", color: colors.muted }}>{icon}</span>}
-    <span style={{ flex: 1, display: "flex", flexDirection: "column" }}>
-      <span>{label}</span>{desc && <span style={{ fontSize: 13, color: colors.muted }}>{desc}</span>}
-    </span>
-    {value !== undefined && <span style={{ ...mono, fontSize: 14, color: color ?? colors.soft }}>{value}</span>}
-  </div>;
-}
-
-/** Step title with its actions on the right, so they never scroll under Steam's footer. */
-function Header({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
-  return <div style={{ display: "flex", alignItems: "center", gap: 14, maxWidth: 900 }}>
-    <span style={{ width: 44, height: 44, flex: "0 0 auto", borderRadius: 10, background: "rgba(26,159,255,.16)", color: colors.accentText, display: "flex", alignItems: "center", justifyContent: "center" }}>{icon}</span>
-    <h1 style={{ ...h1, flex: 1, minWidth: 0 }}>{title}</h1>
-    <Focusable flow-children="horizontal" style={{ display: "flex", gap: 10, flexShrink: 0 }}>{children}</Focusable>
-  </div>;
-}
+const lead: CSSProperties = { margin: 0, color: colors.muted, maxWidth: 760, fontSize: 15 };
+const card: CSSProperties = {
+  maxWidth: 900, boxSizing: "border-box", background: colors.card, border: "1px solid rgba(124,196,255,.2)", borderRadius: 6, padding: "18px 20px",
+};
 
 function Button({ primary, onClick, disabled, children }: { primary?: boolean; onClick: () => void; disabled?: boolean; children: ReactNode }) {
   return <DialogButton className="dsh-btn" style={buttonStyle(primary)} disabled={disabled} onClick={onClick}>{children}</DialogButton>;
 }
 
-function DownloadStep({ t, status, onBack, onDone }: { t: T; status: RuntimeStatus; onBack: () => void; onDone: () => void }) {
-  const [state, setState] = useState<InstallState | null>(null);
-  const running = state !== null && RUNNING.has(state.phase);
-
-  useEffect(() => { void getInstallState().then(setState); }, []);
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => { void getInstallState().then(setState); }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [running]);
-  useFinished(running, state?.phase, onDone);
-  const installed = status.installed && !running && state?.phase !== "error";
-
-  const size = megabytes(status.download_size ?? 0);
-  const total = megabytes(state?.total || status.download_size || 0);
-  const done = megabytes(state?.done ?? 0);
-  const percent = state?.total ? Math.min(100, Math.round(state.done / state.total * 100)) : 0;
-  const phaseText = installed ? t("phaseDone")
-    : !state || state.phase === "idle" ? t("phaseIdle")
-    : state.phase === "downloading" ? t("phaseDownloading", { done, total })
-    : state.phase === "verifying" ? t("phaseVerifying")
-    : state.phase === "unpacking" ? t("phaseUnpacking")
-    : state.phase === "testing" ? t("phaseTesting")
-    : state.phase === "done" ? t("phaseDone")
-    : state.phase === "cancelled" ? t("phaseCancelled", { done, total })
-    : t(`error${capitalize(state.error ?? "unexpected")}` as Parameters<T>[0], { size: megabytes((status.download_size ?? 0) * 3) });
-
-  return <>
-    <Header icon={<DownloadIcon size={24} />} title={t("downloadTitle")}>
-      {running
-        ? <Button onClick={() => { void cancelInstall(); }}>{t("pause")}</Button>
-        : installed ? <Button primary onClick={onDone}>{t("next")}</Button>
-        : <Button primary onClick={() => { void startInstall().then(setState); }}>
-          {state?.phase === "error" || state?.phase === "cancelled" ? t("retry") : t("download")}
-        </Button>}
-      <Button disabled={running} onClick={onBack}>{t("back")}</Button>
-    </Header>
-    <p style={lead}>{t("downloadBody")}</p>
-    <div style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 2 }}>
-      <div style={{ margin: "4px 0 4px 4px", fontSize: 14, color: colors.muted }}>{t("checksTitle")}</div>
-      <Row icon={<ChipIcon size={18} />} label={t("checkCpu")} value={status.platform} />
-      <Row icon={<TerminalIcon size={18} />} label={t("checkGlibc", { required: status.required_glibc })} value={status.glibc ?? "?"} />
-      <Row icon={<PackageIcon size={18} />} label={t("checkSize")} value={size} />
-    </div>
-    <div style={{ maxWidth: 900, boxSizing: "border-box", background: colors.card, border: "1px solid rgba(124,196,255,.25)", borderRadius: 4, padding: "16px 18px", display: "flex", flexDirection: "column", gap: 10 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <PackageIcon size={18} color={colors.accentText} />
-        <span style={{ fontSize: 18, fontWeight: 700 }}>deepseek-harness-runtime · {status.platform}</span>
-        <span style={{ ...mono, fontSize: 13, color: colors.muted }}>{status.dsh}</span>
-      </div>
-      <div style={{ height: 8, borderRadius: 4, background: "rgba(0,0,0,.35)", overflow: "hidden" }}>
-        <div style={{ width: `${installed || state?.phase === "done" ? 100 : percent}%`, height: 8, background: colors.accent }} />
-      </div>
-      <div style={{ fontSize: 14, color: state?.phase === "error" ? colors.danger : installed ? colors.success : colors.accentText }}>{phaseText}</div>
-    </div>
-      </>;
-}
-
-/** Required: voice is the only way to talk to dsh. Skipped only where this CPU can't run it. */
-function VoiceStep({ t, status, onBack, onDone }: { t: T; status: RuntimeStatus; onBack: () => void; onDone: () => void }) {
-  const [state, setState] = useState<InstallState | null>(null);
-  const running = state !== null && RUNNING.has(state.phase);
-
-  useEffect(() => { void voiceInstallState().then(setState); }, []);
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => { void voiceInstallState().then(setState); }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [running]);
-  useFinished(running, state?.phase, onDone);
-  const installed = status.voice_installed && !running && state?.phase !== "error";
-
-  if (!status.voice_supported) return <>
-    <Header icon={<MicIcon size={24} />} title={t("voiceTitle")}>
-      <Button primary onClick={onDone}>{t("next")}</Button>
-      <Button onClick={onBack}>{t("back")}</Button>
-    </Header>
-    <p style={lead}>{t("voiceSetupUnsupported")}</p>
-  </>;
-
-  const size = megabytes(status.voice_download_size ?? 0);
-  const total = megabytes(state?.total || status.voice_download_size || 0);
-  const done = megabytes(state?.done ?? 0);
-  const percent = state?.total ? Math.min(100, Math.round(state.done / state.total * 100)) : 0;
-  const error = state?.error ?? "unexpected";
-  const phaseText = installed ? t("phaseDone")
-    : !state || state.phase === "idle" ? t("phaseIdle")
-    : state.phase === "downloading" ? t("phaseDownloading", { done, total })
-    : state.phase === "verifying" ? t("phaseVerifying")
-    : state.phase === "unpacking" ? t("phaseUnpacking")
-    : state.phase === "testing" ? t("voicePhaseTesting")
-    : state.phase === "done" ? t("phaseDone")
-    : state.phase === "cancelled" ? t("phaseCancelled", { done, total })
-    : error === "smoke" ? t("voiceErrorSmoke")
-    : t(`error${capitalize(error)}` as Parameters<T>[0], { size: megabytes((status.voice_download_size ?? 0) * 2) });
-
-  return <>
-    <Header icon={<MicIcon size={24} />} title={t("voiceTitle")}>
-      {running
-        ? <Button onClick={() => { void voiceInstallCancel(); }}>{t("pause")}</Button>
-        : installed ? <Button primary onClick={onDone}>{t("next")}</Button>
-        : <Button primary onClick={() => { void voiceInstallStart().then(setState); }}>
-          {state?.phase === "error" || state?.phase === "cancelled" ? t("retry") : t("download")}
-        </Button>}
-      <Button disabled={running} onClick={onBack}>{t("back")}</Button>
-    </Header>
-    <p style={lead}>{t("voiceBody")}</p>
-    <div style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 2 }}>
-      <Row icon={<GlobeIcon size={18} />} label={t("checkLanguages")} value={t("voiceLanguages")} />
-      <Row icon={<LockIcon size={18} />} label={t("checkPrivacy")} value={t("voicePrivacy")} />
-      <Row icon={<PackageIcon size={18} />} label={t("checkSize")} value={size} />
-    </div>
-    <div style={{ maxWidth: 900, boxSizing: "border-box", background: colors.card, border: "1px solid rgba(124,196,255,.25)", borderRadius: 4, padding: "16px 18px", display: "flex", flexDirection: "column", gap: 10 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <MicIcon size={18} color={colors.accentText} />
-        <span style={{ fontSize: 18, fontWeight: 700 }}>{t("voiceCardTitle")}</span>
-      </div>
-      <div style={{ height: 8, borderRadius: 4, background: "rgba(0,0,0,.35)", overflow: "hidden" }}>
-        <div style={{ width: `${installed || state?.phase === "done" ? 100 : percent}%`, height: 8, background: colors.accent }} />
-      </div>
-      <div style={{ fontSize: 14, color: state?.phase === "error" ? colors.danger : installed ? colors.success : colors.accentText }}>{phaseText}</div>
-    </div>
-  </>;
-}
-
-function capitalize(text: string) { return text.charAt(0).toUpperCase() + text.slice(1); }
-
+/** Step 1: get a key onto the device, by phone first; another provider and typing are a press away. */
 function KeyStep({ t, onNext }: { t: T; onNext: () => void }) {
-  const [key, setKey] = useState("");
-  const [result, setResult] = useState<KeyCheck | "checking" | null>(null);
   const [list, setList] = useState<ProviderInfo[]>([]);
   const [provider, setProvider] = useState(DEEPSEEK);
+  const [mode, setMode] = useState<"phone" | "providers" | "manual">("phone");
+  const [phoneOff, setPhoneOff] = useState(false);
   // Settings > Model opens this step with the provider whose key is being added.
   const [chosen] = useState(takeSetupProvider);
 
@@ -296,51 +248,32 @@ function KeyStep({ t, onNext }: { t: T; onNext: () => void }) {
   }, []);
   const info = list.find(entry => entry.id === provider);
   const name = info?.name ?? "DeepSeek";
+  const consoleUrl = info?.console ?? "platform.deepseek.com";
 
-  const submit = async () => {
-    setResult("checking");
-    const check = await addApiKey(key, provider);
-    setResult(check);
-    if (check === "ok") onNext();
-  };
-  const message = result === "checking" ? t("keyChecking") : result === "ok" ? t("keyOk")
-    : result === "invalid" ? t("keyInvalid", { provider: name }) : result === "network" ? t("keyNetwork", { provider: name })
-    : result === "no_models" ? t("keyNoModels", { provider: name })
-    : info?.has_key ? t("keySaved") : t("keyWhere", { console: info?.console ?? "platform.deepseek.com" });
-  const color = result === "ok" ? colors.success : result === "invalid" || result === "network" || result === "no_models" ? colors.danger : colors.muted;
+  if (mode === "providers") return <ProviderList t={t} list={list} provider={provider}
+    onPick={id => { setProvider(id); setMode("phone"); }} onBack={() => setMode("phone")} />;
+  if (mode === "manual" || phoneOff) return <ManualKey t={t} provider={provider} name={name} consoleUrl={consoleUrl} info={info}
+    onSaved={onNext} onBack={phoneOff ? undefined : () => setMode("phone")} onProviders={() => setMode("providers")} onLater={onNext} />;
 
   return <>
-    <Header icon={<KeyIcon size={24} />} title={t("keyTitle")}>
-      <Button primary disabled={!key.trim() || result === "checking"} onClick={() => { void submit(); }}>{t("keyCheck")}</Button>
+    <h1 style={h1}>{t("keyPhoneTitle", { provider: name })}</h1>
+    <p style={lead}>{t("keyLead")}</p>
+    <PhoneHandoff t={t} provider={provider} onSaved={onNext} onUnavailable={() => setPhoneOff(true)} />
+    <div style={{ fontSize: 14, color: colors.muted }}>
+      {info?.has_key ? t("keySaved") : t("keyCreate", { console: consoleUrl })}
+    </div>
+    <Actions hint={t("keyOtherHint", { provider: name })}>
+      <Button onClick={() => setMode("providers")}>{t("keyChangeProvider")}</Button>
+      <Button onClick={() => setMode("manual")}>{t("keyTypeIt")}</Button>
       <Button onClick={onNext}>{t("keyLater")}</Button>
-    </Header>
-    <p style={lead}>{t("keyBody")}</p>
-    {/* Buttons, not a dropdown: picking a provider opens no menu over the page. */}
-    <div style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 6 }}>
-      <div style={{ margin: "4px 0 0 4px", fontSize: 14, color: colors.muted }}>{t("keyProvider")}</div>
-      <Focusable flow-children="horizontal" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-        {list.map(entry => <DialogButton key={entry.id} className="dsh-btn" onClick={() => { setProvider(entry.id); setResult(null); }}
-          style={{ width: "auto", minWidth: 0, height: 36, padding: "0 14px", fontSize: 14,
-            background: entry.id === provider ? colors.soft : colors.button, color: entry.id === provider ? "#0e141b" : colors.text }}>
-          {entry.name}
-        </DialogButton>)}
-      </Focusable>
-    </div>
-    <PhoneHandoff t={t} provider={provider} onSaved={onNext} />
-    <div className="dsh-key-field" style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 6 }}>
-      {/* Steam's field adds a bottom margin that leaves a gap above the message. */}
-      <style>{".dsh-key-field .DialogInputLabelGroup { margin-bottom: 0 !important; }"}</style>
-      <div style={{ margin: "4px 0 0 4px", fontSize: 14, color: colors.muted }}>{t("keyManual")}</div>
-      <TextField label={t("keyLabel")} bIsPassword spellCheck={false} {...PASSWORD} value={key} onChange={event => { setKey(event.currentTarget.value); setResult(null); }} />
-      <div style={{ fontSize: 15, color }}>{message}</div>
-    </div>
-      </>;
+    </Actions>
+  </>;
 }
 
 const HANDOFF_POLL_MS = 1000;
 
 /** A QR code a phone on the same network scans to send the key here, so nobody types it on the handheld. */
-function PhoneHandoff({ t, provider, onSaved }: { t: T; provider: string; onSaved: () => void }) {
+function PhoneHandoff({ t, provider, onSaved, onUnavailable }: { t: T; provider: string; onSaved: () => void; onUnavailable: () => void }) {
   const [state, setState] = useState<KeyHandoffState | null>(null);
 
   useEffect(() => () => { void keyHandoffStop(); }, []);
@@ -357,30 +290,98 @@ function PhoneHandoff({ t, provider, onSaved }: { t: T; provider: string; onSave
     return () => clearInterval(timer);
   }, [waiting]);
   useEffect(() => { if (state?.phase === "saved") onSaved(); }, [state?.phase]);
+  // Without a local network the phone can't reach this device: typing is the only way.
+  const unavailable = !!state && (state.phase === "unavailable" || state.phase === "off" || !state.url);
+  useEffect(() => { if (unavailable) onUnavailable(); }, [unavailable]);
 
-  const card: CSSProperties = {
-    maxWidth: 900, boxSizing: "border-box", background: colors.card, border: "1px solid rgba(124,196,255,.25)",
-    borderRadius: 4, padding: "16px 18px", display: "flex", alignItems: "center", gap: 20,
-  };
-  if (!state) return <div style={card}>{t("checking")}</div>;
-  if (state.phase === "unavailable" || state.phase === "off" || !state.url)
-    return <div style={{ ...card, color: colors.muted }}><PhoneIcon size={22} />{t("phoneUnavailable")}</div>;
-  return <div style={card}>
-    <QrCode text={state.url} label={t("phoneQr")} size={150} />
-    <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 8 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 18, fontWeight: 700 }}>
-        <PhoneIcon size={20} color={colors.accentText} />{t("phoneTitle")}
+  if (!state || unavailable) return <div style={{ ...card, color: colors.muted }}>{t("checking")}</div>;
+  const line = (index: number, text: string) => <div style={{ display: "flex", alignItems: "baseline", gap: 12, color: colors.soft, fontSize: 16 }}>
+    <span style={{ width: 22, height: 22, flex: "0 0 22px", borderRadius: "50%", background: colors.button, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 12, color: colors.text }}>{index}</span>
+    {text}
+  </div>;
+  return <div style={{ ...card, display: "flex", alignItems: "center", gap: 26 }}>
+    <QrCode text={state.url!} label={t("phoneQr")} size={180} />
+    <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 12 }}>
+      {line(1, t("phoneStep1"))}
+      {line(2, t("phoneStep2"))}
+      {line(3, t("phoneStep3"))}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 15, color: colors.accentText, paddingTop: 2 }}>
+        <PhoneIcon size={18} />{t("phoneWaiting")}
       </div>
-      <div style={{ color: colors.muted, fontSize: 14 }}>{t("phoneBody")}</div>
-      <div style={{ ...mono, fontSize: 13, color: colors.soft, overflowWrap: "anywhere" }}>{state.url}</div>
-      <div style={{ fontSize: 14, color: colors.accentText }}>{t("phoneWaiting")}</div>
+      <div style={{ ...mono, fontSize: 12, color: colors.dim, overflowWrap: "anywhere" }}>{state.url}</div>
     </div>
   </div>;
 }
 
-function SafetyStep({ t, onBack, onNext }: { t: T; onBack: () => void; onNext: () => void }) {
+/** The providers as a list: the four most used, the rest one press further. */
+function ProviderList({ t, list, provider, onPick, onBack }: {
+  t: T; list: ProviderInfo[]; provider: string; onPick: (id: string) => void; onBack: () => void;
+}) {
+  const [all, setAll] = useState(false);
+  const chosenIndex = list.findIndex(entry => entry.id === provider);
+  const shown = all || chosenIndex >= 4 ? list : list.slice(0, 4);
+  const rest = list.slice(4);
+  return <>
+    <h1 style={h1}>{t("providerPickTitle")}</h1>
+    <p style={lead}>{t("providerPickLead")}</p>
+    <div style={{ maxWidth: 900 }}>
+      <RowGroup>
+        {shown.map(entry => <Row key={entry.id} title={entry.name} onActivate={() => onPick(entry.id)}
+          description={entry.id === DEEPSEEK ? t("providerRecommended") : entry.has_key ? t("keySavedShort") : entry.console}
+          icon={<span style={{ display: "inline-flex", width: 20, color: colors.accentText }}>{entry.id === provider && <CheckIcon size={20} />}</span>} />)}
+        {shown.length < list.length && <Row title={t("providerMore")} description={rest.map(entry => entry.name).join(" · ")}
+          icon={<span style={{ display: "inline-flex", width: 20 }} />} onActivate={() => setAll(true)}
+          aside={<ChevronRightIcon size={14} color={colors.muted} />} />}
+      </RowGroup>
+    </div>
+    <Actions><Button onClick={onBack}>{t("keyBackToPhone")}</Button></Actions>
+  </>;
+}
+
+/** Typing the key with the on-screen keyboard; also the only way without a local network. */
+function ManualKey({ t, provider, name, consoleUrl, info, onSaved, onBack, onProviders, onLater }: {
+  t: T; provider: string; name: string; consoleUrl: string; info?: ProviderInfo;
+  onSaved: () => void; onBack?: () => void; onProviders: () => void; onLater: () => void;
+}) {
+  const [key, setKey] = useState("");
+  const [result, setResult] = useState<KeyCheck | "checking" | null>(null);
+  useEffect(() => { setResult(null); }, [provider]);
+
+  const submit = async () => {
+    setResult("checking");
+    const check = await addApiKey(key, provider);
+    setResult(check);
+    if (check === "ok") onSaved();
+  };
+  const message = result === "checking" ? t("keyChecking") : result === "ok" ? t("keyOk")
+    : result === "invalid" ? t("keyInvalid", { provider: name }) : result === "network" ? t("keyNetwork", { provider: name })
+    : result === "no_models" ? t("keyNoModels", { provider: name })
+    : info?.has_key ? t("keySaved") : t("keyCreate", { console: consoleUrl });
+  const color = result === "ok" ? colors.success : result === "invalid" || result === "network" || result === "no_models" ? colors.danger : colors.muted;
+
+  return <>
+    <h1 style={h1}>{t("keyManualTitle", { provider: name })}</h1>
+    <p style={lead}>{onBack ? t("keyLead") : t("phoneUnavailable")}</p>
+    <div className="dsh-key-field" style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 8 }}>
+      {/* Steam's field adds a bottom margin that leaves a gap above the message. */}
+      <style>{".dsh-key-field .DialogInputLabelGroup { margin-bottom: 0 !important; }"}</style>
+      <TextField label={t("keyLabel")} bIsPassword spellCheck={false} {...PASSWORD} value={key}
+        onChange={event => { setKey(event.currentTarget.value); setResult(null); }} />
+      <div style={{ fontSize: 15, color }}>{message}</div>
+    </div>
+    <Actions hint={t("keyOtherHint", { provider: name })}>
+      <Button onClick={onProviders}>{t("keyChangeProvider")}</Button>
+      {onBack && <Button onClick={onBack}>{t("keyBackToPhone")}</Button>}
+      <Button onClick={onLater}>{t("keyLater")}</Button>
+      <Button primary disabled={!key.trim() || result === "checking"} onClick={() => { void submit(); }}>{t("keyCheck")}</Button>
+    </Actions>
+  </>;
+}
+
+/** Step 2: the approval preset new chats start with; asking first is the default. */
+function ApprovalStep({ t, onBack, onNext }: { t: T; onBack: () => void; onNext: () => void }) {
   const [values, setValues] = useState<Settings | null>(null);
-  const [permission, setPermission] = useState<Permission>("danger-full-access");
+  const [permission, setPermission] = useState<Permission>("workspace-write");
   const [accepted, setAccepted] = useState(false);
 
   useEffect(() => {
@@ -392,59 +393,78 @@ function SafetyStep({ t, onBack, onNext }: { t: T; onBack: () => void; onNext: (
   }, []);
 
   const save = async () => {
-    await saveSettings({ default_permission: permission, risk_accepted: accepted });
+    await saveSettings({ default_permission: permission, risk_accepted: permission === "danger-full-access" && accepted });
     onNext();
   };
-  const option = (id: Permission, title: string, desc: string, Glyph: typeof HandIcon) => {
-    const selected = permission === id;
-    const tint = id === "danger-full-access" ? colors.warning : colors.accent;
-    return <DialogButton key={id} className="dsh-row" onClick={() => setPermission(id)} style={{
-      minHeight: 60, padding: "8px 18px", textAlign: "left", display: "flex", alignItems: "center", gap: 14,
-      border: `1px solid ${selected ? tint : "transparent"}`, background: selected ? "rgba(255,255,255,.06)" : colors.row,
-    }}>
-      <span style={{ width: 20, height: 20, borderRadius: "50%", boxSizing: "border-box", border: `2px solid ${selected ? tint : colors.dim}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
-        {selected && <span style={{ width: 10, height: 10, borderRadius: "50%", background: tint }} />}
-      </span>
-      <Glyph size={22} color={selected ? tint : colors.muted} />
-      <span style={{ flex: 1, display: "flex", flexDirection: "column" }}>
-        <span style={{ fontSize: 17, color: selected ? tint : colors.text }}>{title}</span>
-        <span style={{ fontSize: 13, color: colors.muted }}>{desc}</span>
-      </span>
-    </DialogButton>;
-  };
-
   return <>
-    <Header icon={<ShieldIcon size={24} />} title={t("safetyTitle")}>
-      <Button primary disabled={!values || (permission === "danger-full-access" && !accepted)} onClick={() => { void save(); }}>{t("next")}</Button>
-      <Button onClick={onBack}>{t("back")}</Button>
-    </Header>
-    <div style={{ maxWidth: 900, boxSizing: "border-box", border: "1px solid rgba(245,185,66,.45)", background: "rgba(245,185,66,.08)", borderRadius: 4, padding: "12px 16px", color: colors.warning, fontSize: 15 }}>{t("safetyWarning")}</div>
-    <div style={{ margin: "4px 0 0 4px", fontSize: 14, color: colors.muted }}>{t("safetyDefault")}</div>
-    <Focusable style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 2 }}>
-      {option("workspace-write", t("permissionAsk"), t("permissionAskDesc"), HandIcon)}
-      {option("danger-full-access", t("permissionFull"), t("permissionFullDesc"), BanIcon)}
-    </Focusable>
+    <h1 style={h1}>{t("approvalTitle")}</h1>
+    <p style={lead}>{t("approvalLead")}</p>
     <div style={{ maxWidth: 900 }}>
-      {permission === "danger-full-access" && <ToggleField label={t("riskConfirm")} checked={accepted} onChange={setAccepted} />}
+      <PermissionCards t={t} value={permission} accepted={accepted} onChange={setPermission} onAccept={setAccepted} />
     </div>
-    {values && <div style={{ maxWidth: 900 }}><Row icon={<FolderIcon size={18} />} label={t("workspace")} value={values.workspace} /></div>}
-      </>;
+    <div style={{ maxWidth: 820, fontSize: 13, color: colors.muted }}>
+      <span style={{ color: colors.warning }}>{t("approvalNoteLead")}</span> {t("approvalNote")}
+    </div>
+    <Actions>
+      <Button onClick={onBack}>{t("back")}</Button>
+      <Button primary disabled={!values || (permission === "danger-full-access" && !accepted)} onClick={() => { void save(); }}>{t("next")}</Button>
+    </Actions>
+  </>;
 }
 
-function DoneStep({ t, status }: { t: T; status: RuntimeStatus }) {
+/** Step 3: what is still downloading, or what was set up and how to start talking. */
+function DoneStep({ t, status, downloads, onBack }: { t: T; status: RuntimeStatus; downloads: Downloads; onBack: () => void }) {
   const [values, setValues] = useState<Settings | null>(null);
-  useEffect(() => { void getSettings().then(setValues); }, []);
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  useEffect(() => {
+    void getSettings().then(setValues);
+    void listProviders().then(setProviders);
+  }, []);
+  const providerName = (id: string) => providers.find(entry => entry.id === id)?.name ?? id;
   const full = values?.default_permission === "danger-full-access";
-  return <>
-    <Header icon={<FlagIcon size={24} />} title={t("doneTitle")}>
-      <Button primary onClick={() => Navigation.NavigateBack()}>{t("finish")}</Button>
-    </Header>
-    <div style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 2 }}>
-      <Row icon={<KeyIcon size={18} />} label={t("doneKey")} value={status.has_api_key ? t("saved") : t("notSet")} color={status.has_api_key ? colors.success : colors.warning} />
-      <Row icon={<PackageIcon size={18} />} label={t("doneRuntime")} value={status.installed ? `${status.dsh}` : t("notSet")} color={status.installed ? colors.success : colors.warning} />
-      {status.voice_supported && <Row icon={<MicIcon size={18} />} label={t("settingVoice")} value={status.voice_installed ? t("phaseDone") : t("notSet")} color={status.voice_installed ? colors.success : colors.warning} />}
-      {values && <Row icon={full ? <BanIcon size={18} /> : <HandIcon size={18} />} label={t("donePermission")} value={full ? t("permissionFull") : t("permissionAsk")} color={full ? colors.warning : colors.soft} />}
-      {values && <Row icon={<FolderIcon size={18} />} label={t("doneWorkspace")} value={values.workspace} />}
+  const ready = componentsReady(status);
+
+  const summary = <div style={{ maxWidth: 900 }}>
+    <RowGroup>
+      <Row title={t("doneModel")} aside={<Value ok={status.has_api_key}>
+        {status.has_api_key && values ? `${providerName(values.provider)} · ${modelLabel(t, values.provider, values.model)}` : t("notSet")}
+      </Value>} />
+      {ready && <Row title={t("doneRuntime")} aside={<Value ok>{status.dsh}</Value>} />}
+      {ready && status.voice_supported && <Row title={t("settingVoice")} aside={<Value ok>{t("phaseDone")}</Value>} />}
+      {values && <Row title={t("donePermission")} aside={<Value ok={!full} warn={full}>{full ? t("approvalFull") : t("approvalAsk")}</Value>} />}
+    </RowGroup>
+  </div>;
+
+  if (!ready) return <>
+    <h1 style={h1}>{t("waitTitle")}</h1>
+    <p style={lead}>{t("waitLead")}</p>
+    <div style={{ ...card, display: "flex", flexDirection: "column", gap: 16 }}>
+      <DownloadRows t={t} status={status} downloads={downloads} large />
     </div>
-      </>;
+    {summary}
+    <Actions>
+      <Button onClick={onBack}>{t("back")}</Button>
+      <Button primary onClick={() => Navigation.NavigateBack()}>{t("backToGame")}</Button>
+    </Actions>
+  </>;
+
+  return <>
+    <h1 style={h1}>{t("doneTitle")}</h1>
+    <div style={{ maxWidth: 900, boxSizing: "border-box", display: "flex", alignItems: "center", gap: 18, padding: "18px 20px", borderRadius: 6, background: "linear-gradient(90deg, rgba(26,159,255,.18), rgba(26,159,255,.04))" }}>
+      <span style={{ width: 52, height: 52, flex: "0 0 52px", borderRadius: "50%", background: colors.soft, color: "#0e141b", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 24, fontWeight: 800 }}>X</span>
+      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+        <span style={{ fontSize: 19, fontWeight: 700 }}>{t("doneTry")}</span>
+        <span style={{ fontSize: 14, color: colors.muted }}>{t("doneTryHint")}</span>
+      </div>
+    </div>
+    {summary}
+    <div style={{ fontSize: 14, color: colors.muted }}>{t("doneChangeLater")}</div>
+    <Actions>
+      <Button primary onClick={() => { Navigation.NavigateBack(); Navigation.OpenQuickAccessMenu(); }}>{t("startUsing")}</Button>
+    </Actions>
+  </>;
+}
+
+function Value({ ok, warn, children }: { ok?: boolean; warn?: boolean; children: ReactNode }) {
+  return <span style={{ ...mono, flex: "0 0 auto", paddingRight: 14, fontSize: 14, color: warn ? colors.warning : ok ? colors.success : colors.warning }}>{children}</span>;
 }

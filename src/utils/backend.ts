@@ -49,8 +49,6 @@ export interface Settings {
   notify_on_reply: boolean;
   /** Show a text box under the chat for typing with the on-screen keyboard. */
   show_text_input: boolean;
-  /** List models that cannot look at screenshots in Settings > Model. */
-  show_no_vision: boolean;
 }
 
 /** Mirrors main.Plugin.list_providers(): a provider a key can be added for. */
@@ -102,6 +100,8 @@ export const getSettings = callable<[], Settings>("get_settings");
 export const testNotice = callable<[], string>("test_notice");
 export const acknowledgeTestNotice = callable<[], void>("acknowledge_test_notice");
 export const saveSettings = callable<[changes: Partial<Settings>], Settings>("save_settings");
+/** Forgets the recent-activity record; recording goes on while the setting is on. */
+export const clearActivity = callable<[], void>("clear_activity");
 
 /** Chat RPCs answer `{ok, value}` or a refusal the frontend translates. */
 export type ChatResult<T> = { ok: true; value: T } | { ok: false; error: string; detail: string };

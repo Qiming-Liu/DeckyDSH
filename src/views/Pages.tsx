@@ -1,14 +1,18 @@
+import { toaster } from "@decky/api";
 import { Focusable, ModalRoot, Navigation, showModal, SidebarNavigation, Toggle } from "@decky/ui";
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { AUTHOR_AVATAR } from "../data/avatar";
-import { defaultModel, DEEPSEEK, getSettings, getStatus, listProviders, Permission, ProviderInfo, RuntimeStatus, saveSettings, Settings } from "../utils/backend";
+import {
+  clearActivity, getLog, getSettings, getStatus, listProviders, Permission, ProviderInfo, RuntimeStatus, saveSettings, Settings,
+  startInstall, voiceInstallStart,
+} from "../utils/backend";
 import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
 import { readmeUrl } from "../utils/readme";
-import { openSetupForProvider, openSetupFromStart, SETUP_ROUTE } from "../utils/routes";
+import { openSetupForProvider, openSetupFromStart } from "../utils/routes";
 import { colors, FOCUS_CSS, FOOTER, mono, PAGE_CSS, STATUS_BAR } from "../utils/theme";
+import { modelLabel, PermissionCards, Pill } from "./common";
 import {
-  BanIcon, BellIcon, BilibiliIcon, CheckIcon, ChevronRightIcon, ChipIcon, ClockIcon, FolderIcon, GithubIcon, HandIcon, InfoIcon, KeyboardIcon, KeyIcon,
-  EyeIcon, PluginMark, PuzzleIcon, RestartIcon, ShieldIcon, SlidersIcon, WaveIcon,
+  BilibiliIcon, CheckIcon, ChevronRightIcon, ChipIcon, GithubIcon, InfoIcon, PluginMark, PuzzleIcon, ShieldIcon, SlidersIcon,
 } from "./icons";
 import { CREAMDECK_LOGO, GCM_LOGO } from "../data/recommended";
 import LogPanel from "./LogPanel";
@@ -17,6 +21,7 @@ import SkillsPage from "./SkillsPage";
 import { Button, IconButton, Row, RowGroup, SectionTitle } from "./shell";
 
 type T = ReturnType<typeof useT>;
+type Change = (changes: Partial<Settings>) => void;
 
 const AUTHOR = "ProSS及时行乐";
 const BILIBILI_URL = "https://space.bilibili.com/23706122";
@@ -24,13 +29,19 @@ const REPOSITORY_URL = "https://github.com/Qiming-Liu/DeckyDSH";
 const DSH_URL = "https://github.com/deepseek-ai/deepseek-harness";
 const GCM_URL = "https://github.com/Qiming-Liu/Decky-Game-Cheats-Manager#deckygcm";
 const CREAMDECK_URL = "https://github.com/Qiming-Liu/CreamDeck#creamdeck";
+// A provider with more models than this shows the first few until asked for all.
+const MODELS_SHOWN = 4;
 
 function openExternal(url: string) {
   Navigation.NavigateToExternalWeb(url);
   Navigation.CloseSideMenus();
 }
 
-/** The one full-screen page besides setup: every setting the plugin has. */
+/**
+ * The one full-screen page besides setup. Each setting lives on exactly one page:
+ * everyday switches in General, the model and keys in Model, what the agent may
+ * touch or know in Safety, and component state and help in About.
+ */
 export function SettingsPage() {
   const t = useT();
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -75,102 +86,145 @@ export function SettingsPage() {
         content: settings ? <General t={t} settings={settings} onChange={change} /> : null },
       { identifier: "model", title: t("settingsModel"), hideTitle: true, icon: <ChipIcon />,
         content: settings ? <ModelPage t={t} settings={settings} onChange={change} /> : null },
+      { identifier: "safety", title: t("settingsSafety"), hideTitle: true, icon: <ShieldIcon />,
+        content: settings ? <SafetyPage t={t} settings={settings} onChange={change} /> : null },
       { identifier: "skills", title: t("settingsSkills"), hideTitle: true, icon: <PuzzleIcon />, content: <SkillsPage t={t} /> },
-      { identifier: "about", title: t("settingsAbout"), hideTitle: true, icon: <InfoIcon />, content: <About t={t} status={status} /> },
+      { identifier: "about", title: t("settingsAbout"), hideTitle: true, icon: <InfoIcon />,
+        content: <About t={t} status={status} onStatus={setStatus} /> },
     ]} />
   </div>;
 }
 
-function General({ t, settings, onChange }: { t: T; settings: Settings; onChange: (changes: Partial<Settings>) => void }) {
-  const choose = (preset: Permission) => {
-    // Skipping every approval needs the same acknowledgement as in setup.
-    if (preset === "danger-full-access" && !settings.risk_accepted) { Navigation.Navigate(SETUP_ROUTE); return; }
-    onChange({ default_permission: preset });
-  };
-  const option = (preset: Permission, label: string, icon: ReactNode) =>
-    <Button selected={settings.default_permission === preset} onClick={() => choose(preset)}>{icon}{label}</Button>;
+/** Everyday switches: how talking feels and whether a finished reply pops up. */
+function General({ t, settings, onChange }: { t: T; settings: Settings; onChange: Change }) {
   return <div style={{ padding: "0 8px 16px 0" }}>
-    <SectionTitle first>{t("sectionInput")}</SectionTitle>
+    <SectionTitle first>{t("sectionVoiceInput")}</SectionTitle>
     <RowGroup>
-      <Row icon={<KeyboardIcon />} title={t("settingTextInput")} description={t("settingTextInputDesc")}>
-        <Toggle value={settings.show_text_input} onChange={value => onChange({ show_text_input: value })} />
-      </Row>
-      <Row icon={<WaveIcon />} title={t("settingLiveVoice")} description={t("settingLiveVoiceDesc")}>
+      <Row title={t("settingLiveVoice")} description={t("settingLiveVoiceDesc")}>
         <Toggle value={settings.live_voice_text} onChange={value => onChange({ live_voice_text: value })} />
       </Row>
-      <Row icon={<BellIcon />} title={t("settingNotifyReply")} description={t("settingNotifyReplyDesc")}>
+      <Row title={t("settingTextInput")} description={t("settingTextInputDesc")}>
+        <Toggle value={settings.show_text_input} onChange={value => onChange({ show_text_input: value })} />
+      </Row>
+    </RowGroup>
+
+    <SectionTitle>{t("sectionNotify")}</SectionTitle>
+    <RowGroup>
+      <Row title={t("settingNotifyReply")} description={t("settingNotifyReplyDesc")}>
         <Toggle value={settings.notify_on_reply} onChange={value => onChange({ notify_on_reply: value })} />
       </Row>
     </RowGroup>
-
-    <SectionTitle>{t("sectionApproval")}</SectionTitle>
-    <RowGroup>
-      <Row icon={<ShieldIcon />} title={t("settingApproval")}>
-        {option("workspace-write", t("permissionLabelAsk"), <HandIcon size={16} />)}
-        {option("danger-full-access", t("permissionLabelFull"), <BanIcon size={16} />)}
-      </Row>
-    </RowGroup>
-
-    <SectionTitle>{t("sectionData")}</SectionTitle>
-    <RowGroup>
-      {/* The key, runtime and speech recognition are all changed by going through setup again. */}
-      <Row icon={<RestartIcon />} title={t("settingSetup")} description={t("settingSetupDesc")}>
-        <Button onClick={openSetupFromStart}>{t("settingSetupOpen")}</Button>
-      </Row>
-      <Row icon={<FolderIcon />} title={t("workspace")} description={<span style={mono}>{settings.workspace}</span>} />
-      <Row icon={<ClockIcon />} title={t("settingActivity")} description={t("settingActivityDesc")}>
-        <Toggle value={settings.record_activity} onChange={value => onChange({ record_activity: value })} />
-      </Row>
-    </RowGroup>
   </div>;
 }
 
-/** Settings > Model: which provider new chats use, which of its models, and each provider's key. */
-function ModelPage({ t, settings, onChange }: { t: T; settings: Settings; onChange: (changes: Partial<Settings>) => void }) {
+/**
+ * Settings > Model: what new chats use, then every keyed provider's models in one
+ * list. Picking a model of another provider switches the provider with it.
+ */
+function ModelPage({ t, settings, onChange }: { t: T; settings: Settings; onChange: Change }) {
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [adding, setAdding] = useState(false);
   useEffect(() => { void listProviders().then(setProviders); }, []);
+
   const current = providers.find(entry => entry.id === settings.provider);
-  const label = (model: string) => settings.provider === DEEPSEEK ? t(model === "deepseek-flash" ? "modelFlash" : "modelPro") : model;
-  // Models that can't look at screenshots stay out of the list unless asked for; the one in use always shows.
-  const models = (current?.models ?? []).filter(model => model.vision || settings.show_no_vision || model.id === settings.model);
-  if (current && !current.models.some(model => model.id === settings.model)) models.unshift({ id: settings.model, vision: true });
-  const use = async (provider: string) => {
-    const model = await defaultModel(provider);
-    if (model) onChange({ provider, model });
+  const keyed = providers.filter(entry => entry.has_key);
+  const others = providers.filter(entry => !entry.has_key);
+  const currentVision = current?.models.find(model => model.id === settings.model)?.vision;
+
+  return <div style={{ padding: "0 8px 16px 0" }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 14, padding: "12px 16px", borderRadius: 6, background: colors.card, marginBottom: 6 }}>
+      <ChipIcon size={22} color={colors.accentText} />
+      <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexDirection: "column" }}>
+        <span style={{ fontSize: 12, color: colors.muted }}>{t("modelInUse")}</span>
+        <span style={{ fontSize: 18, fontWeight: 700, color: colors.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {current?.name ?? settings.provider} · {modelLabel(t, settings.provider, settings.model)}
+        </span>
+      </div>
+      {currentVision !== undefined && <Pill tone={currentVision ? "ok" : undefined}>{currentVision ? t("visionYes") : t("modelNoVision")}</Pill>}
+    </div>
+
+    {keyed.map(entry => {
+      // Models that can see screenshots first; the one in use always shows.
+      const sorted = [...entry.models].sort((a, b) => Number(b.vision) - Number(a.vision));
+      if (entry.id === settings.provider && !sorted.some(model => model.id === settings.model)) sorted.unshift({ id: settings.model, vision: true });
+      const open = expanded.has(entry.id) || sorted.length <= MODELS_SHOWN + 1;
+      const shown = open ? sorted : sorted.filter((model, index) => index < MODELS_SHOWN || (entry.id === settings.provider && model.id === settings.model));
+      return <div key={entry.id}>
+        <SectionTitle>{entry.name}</SectionTitle>
+        <RowGroup>
+          <Row title={t("providerKeySaved", { count: String(entry.models.length) })}>
+            <Button onClick={() => openSetupForProvider(entry.id)}>{t("providerReplaceKey")}</Button>
+          </Row>
+          {shown.map(model => {
+            const selected = entry.id === settings.provider && model.id === settings.model;
+            return <Row key={model.id} title={modelLabel(t, entry.id, model.id)}
+              icon={<span style={{ display: "inline-flex", width: 20, color: colors.accentText }}>{selected && <CheckIcon size={20} />}</span>}
+              aside={<span style={{ paddingRight: 14 }}><Pill tone={model.vision ? "ok" : undefined}>{model.vision ? t("visionYes") : t("modelNoVision")}</Pill></span>}
+              onActivate={() => { if (!selected) onChange({ provider: entry.id, model: model.id }); }} />;
+          })}
+          {!open && <Row title={t("modelShowAll", { count: String(sorted.length) })} icon={<span style={{ display: "inline-flex", width: 20 }} />}
+            aside={<span style={{ paddingRight: 14, display: "inline-flex" }}><ChevronRightIcon size={14} color={colors.muted} /></span>}
+            onActivate={() => setExpanded(previous => new Set(previous).add(entry.id))} />}
+        </RowGroup>
+      </div>;
+    })}
+
+    {others.length > 0 && <>
+      <SectionTitle>{t("sectionOtherProviders")}</SectionTitle>
+      <RowGroup>
+        {adding ? others.map(entry => <Row key={entry.id} title={entry.name} description={entry.console}>
+          <Button onClick={() => openSetupForProvider(entry.id)}>{t("providerAddKey")}</Button>
+        </Row>) : <Row title={t("providerAdd")} description={others.map(entry => entry.name).join(" · ")} onActivate={() => setAdding(true)}
+          aside={<span style={{ paddingRight: 14, display: "inline-flex" }}><ChevronRightIcon size={14} color={colors.muted} /></span>} />}
+      </RowGroup>
+    </>}
+  </div>;
+}
+
+/** Settings > Safety: what the agent may do, where it may write and what it remembers. */
+function SafetyPage({ t, settings, onChange }: { t: T; settings: Settings; onChange: Change }) {
+  // Picking "don't ask" counts only once the risk is confirmed under the cards.
+  const [pending, setPending] = useState<Permission | null>(null);
+  const value = pending ?? settings.default_permission;
+  const accepted = settings.risk_accepted && settings.default_permission === "danger-full-access";
+  const choose = (preset: Permission) => {
+    if (preset === "danger-full-access" && !settings.risk_accepted) { setPending(preset); return; }
+    setPending(null);
+    onChange(preset === "workspace-write" ? { default_permission: preset, risk_accepted: false } : { default_permission: preset });
+  };
+  const accept = (yes: boolean) => {
+    setPending(null);
+    onChange(yes ? { default_permission: "danger-full-access", risk_accepted: true } : { default_permission: "workspace-write", risk_accepted: false });
+  };
+  const clear = async () => {
+    await clearActivity();
+    toaster.toast({ title: PLUGIN_NAME, body: t("activityCleared") });
   };
 
   return <div style={{ padding: "0 8px 16px 0" }}>
-    <SectionTitle first>{t("sectionModel")}</SectionTitle>
+    <SectionTitle first>{t("sectionApproval")}</SectionTitle>
+    <PermissionCards t={t} value={value} accepted={accepted} onChange={choose} onAccept={accept} compact />
+    <div style={{ fontSize: 12, color: colors.muted, padding: "6px 4px 0" }}>{t("permissionNextChat")}</div>
+
+    <SectionTitle>{t("sectionFiles")}</SectionTitle>
     <RowGroup>
-      <Row icon={<ChipIcon />} title={t("settingModel")} description={t("settingModelDesc", { provider: current?.name ?? "" })} />
-      {/* A plain list rather than a dropdown, so picking a model opens no menu over the page. */}
-      {models.map(model => {
-        const selected = model.id === settings.model;
-        return <Row key={model.id} title={label(model.id)} description={model.vision ? undefined : t("modelNoVision")}
-          icon={<span style={{ display: "inline-flex", width: 20, color: colors.accentText }}>{selected && <CheckIcon size={20} />}</span>}
-          onActivate={() => { if (!selected) onChange({ model: model.id }); }} />;
-      })}
-      <Row icon={<EyeIcon />} title={t("settingNoVision")} description={t("settingNoVisionDesc")}>
-        <Toggle value={settings.show_no_vision} onChange={value => onChange({ show_no_vision: value })} />
-      </Row>
+      <Row title={t("workspace")} description={<span style={mono}>{settings.workspace}</span>}
+        aside={<span style={{ paddingRight: 14 }}><Pill>{t("workspaceAskOnly")}</Pill></span>} />
     </RowGroup>
 
-    <SectionTitle>{t("sectionProvider")}</SectionTitle>
+    <SectionTitle>{t("sectionPrivacy")}</SectionTitle>
     <RowGroup>
-      {providers.map(entry => {
-        const inUse = entry.id === settings.provider;
-        return <Row key={entry.id} icon={<KeyIcon />} title={entry.name}
-          description={entry.has_key ? t("providerKeySaved", { count: String(entry.models.length) }) : t("providerNoKey", { console: entry.console })}>
-          {entry.has_key && <Button selected={inUse} disabled={inUse} onClick={() => { void use(entry.id); }}>
-            {inUse ? t("providerInUse") : t("providerUse")}</Button>}
-          <Button onClick={() => openSetupForProvider(entry.id)}>{entry.has_key ? t("providerReplaceKey") : t("providerAddKey")}</Button>
-        </Row>;
-      })}
+      <Row title={t("settingActivity")} description={t("settingActivityDesc")}>
+        {settings.record_activity && <Button onClick={() => { void clear(); }}>{t("activityClear")}</Button>}
+        <Toggle value={settings.record_activity} onChange={value => onChange({ record_activity: value })} />
+      </Row>
+      <Row title={t("settingKeyStore")} description={t("settingKeyStoreDesc")} />
     </RowGroup>
   </div>;
 }
 
-/** A new GitLab issue with the details a report needs already filled in. */
+/** A new GitHub issue with the details a report needs already filled in. */
 function feedbackUrl(version: string, system: string) {
   const body = [`**Version:** ${version || "?"}`, `**System:** ${system || "?"}`, "", "**What happened:**", "", ""].join("\n");
   return `${REPOSITORY_URL}/issues/new?body=${encodeURIComponent(body)}`;
@@ -191,52 +245,77 @@ function FeedbackModal({ t, url, closeModal }: { t: T; url: string; closeModal?:
 }
 
 const Logo = ({ src }: { src: string }) => <img src={src} alt="" width={36} height={36} style={{ display: "block", borderRadius: 6 }} />;
+const Chevron = () => <span style={{ paddingRight: 14, display: "inline-flex" }}><ChevronRightIcon size={14} color={colors.muted} /></span>;
 
 function LinkRow({ title, description, note, icon, url }: { title: string; description?: string; note?: string; icon?: ReactNode; url: string }) {
   return <Row icon={icon} title={title} description={description} onActivate={() => openExternal(url)} aside={<>
     {note && <span style={{ flex: "0 0 auto", fontSize: 12, color: colors.muted }}>{note}</span>}
-    <ChevronRightIcon size={14} color={colors.muted} />
+    <Chevron />
   </>} />;
 }
 
-function About({ t, status }: { t: T; status: RuntimeStatus | null }) {
+/**
+ * Settings > About: each component's state with its own re-download, then help
+ * (the log, a feedback link) and the author. The log opens as its own view.
+ */
+function About({ t, status, onStatus }: { t: T; status: RuntimeStatus | null; onStatus: (status: RuntimeStatus) => void }) {
+  const [log, setLog] = useState(false);
+  const [latest, setLatest] = useState("");
+  useEffect(() => {
+    void getLog(1).then(lines => setLatest(lines.length ? `${lines[0].time} ${lines[0].message}` : "")).catch(() => undefined);
+  }, [log]);
   const version = status?.plugin_version ?? "";
   const feedback = feedbackUrl(version, status?.platform ?? "");
-  // Two columns as one row, so right from the author links reaches the log.
-  // data-dsh-about lets PAGE_CSS turn off the pane's scrolling on this page only.
-  return <Focusable data-dsh-about="" flow-children="row" style={{ padding: "0 8px 16px 0", display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 24, alignItems: "start" }}>
-    <Focusable flow-children="column" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-      <Focusable flow-children="row" aria-label={AUTHOR} style={{ padding: "8px 12px", borderRadius: 4, background: "rgba(0,0,0,.28)", display: "flex", alignItems: "center", gap: 12 }}>
-        <img src={AUTHOR_AVATAR} alt="" width={44} height={44} style={{ flex: "0 0 44px", borderRadius: 22, objectFit: "cover", background: colors.button }} />
-        <div style={{ flex: "1 1 auto", minWidth: 0, fontSize: 18, fontWeight: 700, color: colors.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{AUTHOR}</div>
+
+  if (log) return <Focusable data-dsh-about="" flow-children="column" style={{ padding: "0 8px 0 0", display: "flex", flexDirection: "column", gap: 8 }}>
+    <Focusable flow-children="row" style={{ display: "flex", alignItems: "center", gap: 12 }}>
+      <Button onClick={() => setLog(false)}>{t("back")}</Button>
+      <span style={{ fontSize: 16, color: colors.text }}>{t("log")}</span>
+    </Focusable>
+    <LogPanel height="calc(100vh - 190px)" />
+  </Focusable>;
+
+  // Re-downloading runs in the background; the status catches up when it is checked again.
+  const redownload = async (kind: "runtime" | "voice") => {
+    await (kind === "runtime" ? startInstall() : voiceInstallStart());
+    toaster.toast({ title: PLUGIN_NAME, body: t("redownloadStarted") });
+    onStatus(await getStatus());
+  };
+  const component = (title: string, description: string, installed: boolean, kind: "runtime" | "voice") =>
+    <Row title={title} description={description} aside={<span style={{ paddingRight: 4 }}>
+      <Pill tone={installed ? "ok" : "warn"}>{installed ? t("componentOk") : t("notSet")}</Pill>
+    </span>}>
+      <Button onClick={() => { void redownload(kind); }}>{installed ? t("redownload") : t("download")}</Button>
+    </Row>;
+
+  return <div style={{ padding: "0 8px 16px 0" }}>
+    <SectionTitle first>{t("sectionComponents")}</SectionTitle>
+    <RowGroup>
+      <Row icon={<PluginMark size={32} />} title={PLUGIN_NAME} description={t("deckyPlugin")}
+        aside={version && <span aria-label={t("aboutVersion")} style={{ paddingRight: 14 }}><Pill>v{version}</Pill></span>} />
+      {status && component(t("doneRuntime"), `dsh ${status.dsh} · ${status.platform}`, status.installed, "runtime")}
+      {status?.voice_supported && component(t("settingVoice"), t("voiceModelName"), status.voice_installed, "voice")}
+      <Row title={t("setupAgain")} description={t("setupAgainDesc")} onActivate={openSetupFromStart} aside={<Chevron />} />
+    </RowGroup>
+
+    <SectionTitle>{t("sectionHelp")}</SectionTitle>
+    <RowGroup>
+      <Row title={t("log")} description={latest ? t("logLatest", { line: latest }) : t("logEmpty")} onActivate={() => setLog(true)} aside={<Chevron />} />
+      <Row title={t("feedback")} description={t("feedbackHint")}>
+        <Button onClick={() => showModal(<FeedbackModal t={t} url={feedback} />)}><GithubIcon size={16} />{t("feedbackIssue")}</Button>
+      </Row>
+    </RowGroup>
+
+    <SectionTitle>{t("sectionAuthor")}</SectionTitle>
+    <RowGroup>
+      <Row icon={<img src={AUTHOR_AVATAR} alt="" width={32} height={32} style={{ display: "block", borderRadius: 16, objectFit: "cover", background: colors.button }} />}
+        title={AUTHOR}>
         {getLanguage() !== "en" && <IconButton label={t("bilibili")} onClick={() => openExternal(BILIBILI_URL)}><BilibiliIcon size={16} /></IconButton>}
         <IconButton label="GitHub" onClick={() => openExternal(readmeUrl(REPOSITORY_URL, getLanguage()))}><GithubIcon size={16} /></IconButton>
-      </Focusable>
-
-      <RowGroup>
-        <Row icon={<PluginMark />} title={PLUGIN_NAME} description={t("deckyPlugin")}
-          aside={version && <span aria-label={t("aboutVersion")} style={{ fontSize: 12, color: colors.muted }}>v{version}</span>} />
-        <Row title={t("feedback")} description={t("feedbackHint")}>
-          <Button onClick={() => showModal(<FeedbackModal t={t} url={feedback} />)}><GithubIcon size={16} />{t("feedbackIssue")}</Button>
-        </Row>
-      </RowGroup>
-
-      <SectionTitle top={6}>{t("thanks")}</SectionTitle>
-      <RowGroup>
-        <LinkRow title="DeepSeek Harness" note="deepseek-ai" url={DSH_URL} />
-      </RowGroup>
-
-      <SectionTitle top={6}>{t("recommended")}</SectionTitle>
-      <RowGroup>
-        <LinkRow title="DeckyGCM" description={t("gcmHint")} note={t("deckyPlugin")} url={GCM_URL} icon={<Logo src={GCM_LOGO} />} />
-        <LinkRow title="CreamDeck" description={t("creamDeckHint")} note={t("deckyPlugin")} url={CREAMDECK_URL} icon={<Logo src={CREAMDECK_LOGO} />} />
-      </RowGroup>
-    </Focusable>
-
-    {/* The log gets the whole right half, down to the button hints. */}
-    <Focusable flow-children="column" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-      <SectionTitle first>{t("log")}</SectionTitle>
-      <LogPanel height="calc(100vh - 200px)" />
-    </Focusable>
-  </Focusable>;
+      </Row>
+      <LinkRow title="DeckyGCM" description={t("gcmHint")} note={t("deckyPlugin")} url={GCM_URL} icon={<Logo src={GCM_LOGO} />} />
+      <LinkRow title="CreamDeck" description={t("creamDeckHint")} note={t("deckyPlugin")} url={CREAMDECK_URL} icon={<Logo src={CREAMDECK_LOGO} />} />
+      <LinkRow title="DeepSeek Harness" description={t("thanks")} note="deepseek-ai" url={DSH_URL} />
+    </RowGroup>
+  </div>;
 }

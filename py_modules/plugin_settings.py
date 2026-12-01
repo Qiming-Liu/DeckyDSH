@@ -15,7 +15,7 @@ MODELS = providers.DEEPSEEK_MODELS
 DEFAULTS = {"default_permission": "workspace-write", "workspace": str(paths.DEFAULT_WORKSPACE),
             "risk_accepted": False, "live_voice_text": True, "record_activity": True,
             "disabled_skills": [], "provider": providers.DEEPSEEK, "model": MODELS[0],
-            "notify_on_reply": False, "show_text_input": False, "show_no_vision": False}
+            "notify_on_reply": False, "show_text_input": False}
 
 
 def _model_ok(values: dict) -> bool:
@@ -60,8 +60,7 @@ def save(changes: dict, path: Path | None = None) -> dict:
     if not isinstance(skills, list) or not all(isinstance(s, str) and 0 < len(s) <= 64 for s in skills):
         raise ValueError("disabled_skills must be a list of skill names")
     values["disabled_skills"] = sorted(set(skills))
-    for key in ("risk_accepted", "live_voice_text", "record_activity", "notify_on_reply", "show_text_input",
-                "show_no_vision"):
+    for key in ("risk_accepted", "live_voice_text", "record_activity", "notify_on_reply", "show_text_input"):
         values[key] = bool(values[key])
     target = path or paths.SETTINGS_FILE
     target.parent.mkdir(parents=True, exist_ok=True)
