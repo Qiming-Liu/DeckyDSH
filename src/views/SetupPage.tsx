@@ -8,6 +8,7 @@ import {
 import { megabytes } from "../utils/format";
 import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
 import { takeSetupProvider, takeSetupStartOver } from "../utils/routes";
+import { statusChanged } from "../utils/statusSignal";
 import { buttonStyle, colors, FOCUS_CSS, FOOTER, mono, STATUS_BAR } from "../utils/theme";
 import { Actions, modelLabel, PermissionCards, ProviderIcon } from "./common";
 import { CheckIcon, ChevronRightIcon, PhoneIcon } from "./icons";
@@ -49,6 +50,8 @@ export default function SetupPage() {
     return next;
   };
   useEffect(() => { void refresh().then(next => go(startOver || !next.has_api_key ? "key" : "approval")); }, []);
+  // However setup is left, the Quick Access panel reads the status again.
+  useEffect(() => statusChanged, []);
   const downloads = useDownloads(status, () => { void refresh(); });
 
   return <div style={{
@@ -462,7 +465,7 @@ function DoneStep({ t, status, downloads, onBack }: { t: T; status: RuntimeStatu
     {summary}
     <div style={{ fontSize: 14, color: status.has_api_key ? colors.muted : colors.warning }}>{status.has_api_key ? t("doneChangeLater") : t("noKeyLater")}</div>
     <Actions>
-      <Button primary onClick={() => { Navigation.NavigateBack(); Navigation.OpenQuickAccessMenu(QuickAccessTab.Decky); }}>{t("startUsing")}</Button>
+      <Button primary onClick={() => { statusChanged(); Navigation.NavigateBack(); Navigation.OpenQuickAccessMenu(QuickAccessTab.Decky); }}>{t("startUsing")}</Button>
     </Actions>
   </>;
 }

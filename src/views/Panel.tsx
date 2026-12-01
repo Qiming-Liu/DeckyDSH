@@ -4,12 +4,9 @@ import { getStatus, RuntimeStatus } from "../utils/backend";
 import { megabytes } from "../utils/format";
 import { useT } from "../utils/i18n";
 import { SETUP_ROUTE } from "../utils/routes";
+import { onStatusChanged } from "../utils/statusSignal";
 import { colors } from "../utils/theme";
 import Chat from "./Chat";
-
-// Setup runs on its own page and its downloads in the background, so the panel
-// looks again until everything it waits for is in.
-const RECHECK_MS = 2000;
 
 function open(route: string) {
   Navigation.Navigate(route);
@@ -24,17 +21,12 @@ export default function Panel() {
 
   useEffect(() => {
     let live = true;
-    getStatus().then(next => { if (live) setStatus(next); }, () => { if (live) setFailed(true); });
-    return () => { live = false; };
+    const load = () => getStatus().then(next => { if (live) setStatus(next); }, () => { if (live) setFailed(true); });
+    void load();
+    // Leaving setup (Start, Back to game or B) is when what the panel shows changes.
+    const stop = onStatusChanged(() => { void load(); });
+    return () => { live = false; stop(); };
   }, []);
-  const waiting = !!status && status.supported
-    && (!status.installed || !status.has_api_key || (status.voice_supported && !status.voice_installed));
-  useEffect(() => {
-    if (!waiting) return;
-    let live = true;
-    const timer = setInterval(() => { void getStatus().then(next => { if (live) setStatus(next); }, () => undefined); }, RECHECK_MS);
-    return () => { live = false; clearInterval(timer); };
-  }, [waiting]);
 
   if (failed) return <PanelSection><PanelSectionRow>{t("statusFailed")}</PanelSectionRow></PanelSection>;
   if (!status) return <PanelSection><PanelSectionRow>{t("checking")}</PanelSectionRow></PanelSection>;
