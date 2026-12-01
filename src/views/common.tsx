@@ -75,8 +75,8 @@ export function PermissionCards({ t, value, accepted, onChange, onAccept, compac
   };
   return <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
     <Focusable flow-children="horizontal" style={{ display: "flex", gap: 12 }}>
-      {card("workspace-write", t("approvalAsk"), [t("approvalAskPoint1"), t("approvalAskPoint2")], t("tagRecommended"))}
-      {card("danger-full-access", t("approvalFull"), [t("approvalFullPoint1"), t("approvalFullPoint2")])}
+      {card("workspace-write", t("approvalAsk"), [t("approvalAskPoint1"), t("approvalAskPoint2")])}
+      {card("danger-full-access", t("approvalFull"), [t("approvalFullPoint1"), t("approvalFullPoint2")], t("tagRecommended"))}
     </Focusable>
     {value === "danger-full-access" && <ToggleField label={t("riskConfirm")} checked={accepted} onChange={onAccept} bottomSeparator="none" />}
   </div>;

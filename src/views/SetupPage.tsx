@@ -380,10 +380,10 @@ function ManualKey({ t, provider, name, consoleUrl, info, onSaved, onBack, onPro
   </>;
 }
 
-/** Step 2: the approval preset new chats start with; asking first is the default. */
+/** Step 2: the approval preset new chats start with; running without asking is recommended and preselected, behind the risk confirmation. */
 function ApprovalStep({ t, onBack, onNext }: { t: T; onBack: () => void; onNext: () => void }) {
   const [values, setValues] = useState<Settings | null>(null);
-  const [permission, setPermission] = useState<Permission>("workspace-write");
+  const [permission, setPermission] = useState<Permission>("danger-full-access");
   const [accepted, setAccepted] = useState(false);
 
   useEffect(() => {
