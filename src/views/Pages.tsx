@@ -3,8 +3,7 @@ import { Focusable, ModalRoot, Navigation, showModal, SidebarNavigation, Toggle 
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { AUTHOR_AVATAR } from "../data/avatar";
 import {
-  clearActivity, getLog, getSettings, getStatus, listProviders, Permission, ProviderInfo, RuntimeStatus, saveSettings, Settings,
-  startInstall, voiceInstallStart,
+  clearActivity, getSettings, getStatus, listProviders, Permission, ProviderInfo, RuntimeStatus, saveSettings, Settings,
 } from "../utils/backend";
 import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
 import { readmeUrl } from "../utils/readme";
@@ -90,7 +89,7 @@ export function SettingsPage() {
         content: settings ? <SafetyPage t={t} settings={settings} onChange={change} /> : null },
       { route: settingsPageRoute("skills"), title: t("settingsSkills"), hideTitle: true, icon: <PuzzleIcon />, content: <SkillsPage t={t} /> },
       { route: settingsPageRoute("about"), title: t("settingsAbout"), hideTitle: true, icon: <InfoIcon />,
-        content: <About t={t} status={status} onStatus={setStatus} /> },
+        content: <About t={t} status={status} /> },
     ]} />
   </div>;
 }
@@ -112,6 +111,13 @@ function General({ t, settings, onChange }: { t: T; settings: Settings; onChange
     <RowGroup>
       <Row title={t("settingNotifyReply")} description={t("settingNotifyReplyDesc")}>
         <Toggle value={settings.notify_on_reply} onChange={value => onChange({ notify_on_reply: value })} />
+      </Row>
+    </RowGroup>
+
+    <SectionTitle>{t("setupPageTitle")}</SectionTitle>
+    <RowGroup>
+      <Row title={t("setupAgain")} description={t("setupAgainDesc")}>
+        <Button onClick={openSetupFromStart}>{t("settingSetupOpen")}</Button>
       </Row>
     </RowGroup>
   </div>;
@@ -230,7 +236,6 @@ function SafetyPage({ t, settings, onChange }: { t: T; settings: Settings; onCha
   </div>;
 }
 
-/** A new GitHub issue with the details a report needs already filled in. */
 function feedbackUrl(version: string, system: string) {
   const body = [`**Version:** ${version || "?"}`, `**System:** ${system || "?"}`, "", "**What happened:**", "", ""].join("\n");
   return `${REPOSITORY_URL}/issues/new?body=${encodeURIComponent(body)}`;
@@ -251,77 +256,52 @@ function FeedbackModal({ t, url, closeModal }: { t: T; url: string; closeModal?:
 }
 
 const Logo = ({ src }: { src: string }) => <img src={src} alt="" width={36} height={36} style={{ display: "block", borderRadius: 6 }} />;
-const Chevron = () => <span style={{ paddingRight: 14, display: "inline-flex" }}><ChevronRightIcon size={14} color={colors.muted} /></span>;
 
 function LinkRow({ title, description, note, icon, url }: { title: string; description?: string; note?: string; icon?: ReactNode; url: string }) {
   return <Row icon={icon} title={title} description={description} onActivate={() => openExternal(url)} aside={<>
     {note && <span style={{ flex: "0 0 auto", fontSize: 12, color: colors.muted }}>{note}</span>}
-    <Chevron />
+    <ChevronRightIcon size={14} color={colors.muted} />
   </>} />;
 }
 
-/**
- * Settings > About: each component's state with its own re-download, then help
- * (the log, a feedback link) and the author. The log opens as its own view.
- */
-function About({ t, status, onStatus }: { t: T; status: RuntimeStatus | null; onStatus: (status: RuntimeStatus) => void }) {
-  const [log, setLog] = useState(false);
-  const [latest, setLatest] = useState("");
-  useEffect(() => {
-    void getLog(1).then(lines => setLatest(lines.length ? `${lines[0].time} ${lines[0].message}` : "")).catch(() => undefined);
-  }, [log]);
+function About({ t, status }: { t: T; status: RuntimeStatus | null }) {
   const version = status?.plugin_version ?? "";
   const feedback = feedbackUrl(version, status?.platform ?? "");
-
-  if (log) return <Focusable data-dsh-about="" flow-children="column" style={{ padding: "0 8px 0 0", display: "flex", flexDirection: "column", gap: 8 }}>
-    <Focusable flow-children="row" style={{ display: "flex", alignItems: "center", gap: 12 }}>
-      <Button onClick={() => setLog(false)}>{t("back")}</Button>
-      <span style={{ fontSize: 16, color: colors.text }}>{t("log")}</span>
-    </Focusable>
-    <LogPanel height="calc(100vh - 190px)" />
-  </Focusable>;
-
-  // Re-downloading runs in the background; the status catches up when it is checked again.
-  const redownload = async (kind: "runtime" | "voice") => {
-    await (kind === "runtime" ? startInstall() : voiceInstallStart());
-    toaster.toast({ title: PLUGIN_NAME, body: t("redownloadStarted") });
-    onStatus(await getStatus());
-  };
-  const component = (title: string, description: string, installed: boolean, kind: "runtime" | "voice") =>
-    <Row title={title} description={description} aside={<span style={{ paddingRight: 4 }}>
-      <Pill tone={installed ? "ok" : "warn"}>{installed ? t("componentOk") : t("notSet")}</Pill>
-    </span>}>
-      <Button onClick={() => { void redownload(kind); }}>{installed ? t("redownload") : t("download")}</Button>
-    </Row>;
-
-  return <div style={{ padding: "0 8px 16px 0" }}>
-    <SectionTitle first>{t("sectionComponents")}</SectionTitle>
-    <RowGroup>
-      <Row icon={<PluginMark size={32} />} title={PLUGIN_NAME} description={t("deckyPlugin")}
-        aside={version && <span aria-label={t("aboutVersion")} style={{ paddingRight: 14 }}><Pill>v{version}</Pill></span>} />
-      {status && component(t("doneRuntime"), `dsh ${status.dsh} · ${status.platform}`, status.installed, "runtime")}
-      {status?.voice_supported && component(t("settingVoice"), t("voiceModelName"), status.voice_installed, "voice")}
-      <Row title={t("setupAgain")} description={t("setupAgainDesc")} onActivate={openSetupFromStart} aside={<Chevron />} />
-    </RowGroup>
-
-    <SectionTitle>{t("sectionHelp")}</SectionTitle>
-    <RowGroup>
-      <Row title={t("log")} description={latest ? t("logLatest", { line: latest }) : t("logEmpty")} onActivate={() => setLog(true)} aside={<Chevron />} />
-      <Row title={t("feedback")} description={t("feedbackHint")}>
-        <Button onClick={() => showModal(<FeedbackModal t={t} url={feedback} />)}><GithubIcon size={16} />{t("feedbackIssue")}</Button>
-      </Row>
-    </RowGroup>
-
-    <SectionTitle>{t("sectionAuthor")}</SectionTitle>
-    <RowGroup>
-      <Row icon={<img src={AUTHOR_AVATAR} alt="" width={32} height={32} style={{ display: "block", borderRadius: 16, objectFit: "cover", background: colors.button }} />}
-        title={AUTHOR}>
+  // Two columns as one row, so right from the author links reaches the log.
+  // data-dsh-about lets PAGE_CSS turn off the pane's scrolling on this page only.
+  return <Focusable data-dsh-about="" flow-children="row" style={{ padding: "0 8px 16px 0", display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 24, alignItems: "start" }}>
+    <Focusable flow-children="column" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+      <Focusable flow-children="row" aria-label={AUTHOR} style={{ padding: "8px 12px", borderRadius: 4, background: "rgba(0,0,0,.28)", display: "flex", alignItems: "center", gap: 12 }}>
+        <img src={AUTHOR_AVATAR} alt="" width={44} height={44} style={{ flex: "0 0 44px", borderRadius: 22, objectFit: "cover", background: colors.button }} />
+        <div style={{ flex: "1 1 auto", minWidth: 0, fontSize: 18, fontWeight: 700, color: colors.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{AUTHOR}</div>
         {getLanguage() !== "en" && <IconButton label={t("bilibili")} onClick={() => openExternal(BILIBILI_URL)}><BilibiliIcon size={16} /></IconButton>}
         <IconButton label="GitHub" onClick={() => openExternal(readmeUrl(REPOSITORY_URL, getLanguage()))}><GithubIcon size={16} /></IconButton>
-      </Row>
-      <LinkRow title="DeckyGCM" description={t("gcmHint")} note={t("deckyPlugin")} url={GCM_URL} icon={<Logo src={GCM_LOGO} />} />
-      <LinkRow title="CreamDeck" description={t("creamDeckHint")} note={t("deckyPlugin")} url={CREAMDECK_URL} icon={<Logo src={CREAMDECK_LOGO} />} />
-      <LinkRow title="DeepSeek Harness" description={t("thanks")} note="deepseek-ai" url={DSH_URL} />
-    </RowGroup>
-  </div>;
+      </Focusable>
+
+      <RowGroup>
+        <Row icon={<PluginMark />} title={PLUGIN_NAME} description={t("deckyPlugin")}
+          aside={version && <span aria-label={t("aboutVersion")} style={{ fontSize: 12, color: colors.muted }}>v{version}</span>} />
+        <Row title={t("feedback")} description={t("feedbackHint")}>
+          <Button onClick={() => showModal(<FeedbackModal t={t} url={feedback} />)}><GithubIcon size={16} />{t("feedbackIssue")}</Button>
+        </Row>
+      </RowGroup>
+
+      <SectionTitle top={6}>{t("thanks")}</SectionTitle>
+      <RowGroup>
+        <LinkRow title="DeepSeek Harness" note="deepseek-ai" url={DSH_URL} />
+      </RowGroup>
+
+      <SectionTitle top={6}>{t("recommended")}</SectionTitle>
+      <RowGroup>
+        <LinkRow title="DeckyGCM" description={t("gcmHint")} note={t("deckyPlugin")} url={GCM_URL} icon={<Logo src={GCM_LOGO} />} />
+        <LinkRow title="CreamDeck" description={t("creamDeckHint")} note={t("deckyPlugin")} url={CREAMDECK_URL} icon={<Logo src={CREAMDECK_LOGO} />} />
+      </RowGroup>
+    </Focusable>
+
+    {/* The log gets the whole right half, down to the button hints. */}
+    <Focusable flow-children="column" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+      <SectionTitle first>{t("log")}</SectionTitle>
+      <LogPanel height="calc(100vh - 200px)" />
+    </Focusable>
+  </Focusable>;
 }

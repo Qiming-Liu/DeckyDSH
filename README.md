@@ -52,14 +52,14 @@ of games started and stopped, Steam pages and dialogs, downloads, battery and he
 `~/homebrew/data/DeckyDSH/activity`, so the agent knows what just happened. It reads one
 category when a question needs it; turning the setting off deletes the record.
 
-- **Talk**: press **X**, speak, press **X** again. Speech recognition runs on the
+- **Talk**: press **Y**, speak, press **Y** again. Speech recognition runs on the
   device (SenseVoice Small, about 266 MB, downloaded once in **Settings**). Recordings
   are never uploaded and are deleted once transcribed. Prefer typing? Turn on
   **Show text input** in Settings.
 - **Approve**: with **Manual approval**, dsh asks before risky commands and can only
-  write files in the workspace. **X** allows once, **Y** rejects. **Skip all
+  write files in the workspace. **Y** allows once, **X** rejects. **Skip all
   approvals** runs every command without asking; each chat can switch.
-- **Chats**: **Y** starts a new chat or stops a running one. The chat menu lists earlier
+- **Chats**: **X** starts a new chat or stops a running one. The chat menu lists earlier
   chats and can rename, star, archive or delete them. Files can be attached to a message.
 - **Settings**: input, approval default, model (V4.1 Flash by default: it can look at
   screenshots and costs less; V4 Pro reasons better), API key and runtime. The **Skills** tab turns

@@ -322,14 +322,14 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
     const element = list.current;
     if (element) element.scrollTop += direction * element.clientHeight * 0.85;
   };
-  // X answers yes, talks, or sends what was said; Y answers no, stops a running turn,
+  // Y answers yes, talks, or sends what was said; X answers no, stops a running turn,
   // drops a recording, or starts a chat. B stays Steam's Back, so a running turn never
   // traps the player in the panel.
   const listening = voice === "recording";
-  const xAction = pending ? () => answer(true) : () => { void talk(); };
-  const yAction = pending ? () => answer(false) : busy ? stop : listening ? discard : () => { void startChat(); };
-  const xLabel = pending ? t("chatAllow") : listening ? t("voiceSend") : t("voiceTalk");
-  const yLabel = pending ? t("chatReject") : busy ? t("chatStop") : listening ? t("cancel") : t("padNewChat");
+  const yAction = pending ? () => answer(true) : () => { void talk(); };
+  const xAction = pending ? () => answer(false) : busy ? stop : listening ? discard : () => { void startChat(); };
+  const yLabel = pending ? t("chatAllow") : listening ? t("voiceSend") : t("voiceTalk");
+  const xLabel = pending ? t("chatReject") : busy ? t("chatStop") : listening ? t("cancel") : t("padNewChat");
   // Stable callbacks and memoized blocks let unchanged messages skip re-rendering.
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
@@ -430,13 +430,13 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
         {busy
           ? <div role="status" style={{ flex: 1, minWidth: 0, height: 40, boxSizing: "border-box", borderRadius: 20, background: "rgba(255,255,255,.06)", padding: "0 5px 0 12px", display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: colors.muted }}>
             <span style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{pending ? t("chatWaiting") : t("chatRunning")} · <Elapsed since={busySince} /></span>
-            {!pending && <span style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 3, fontSize: 11, color: colors.soft }}><Glyph letter="Y" /> {t("chatStop")}</span>}
+            {!pending && <span style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 3, fontSize: 11, color: colors.soft }}><Glyph letter="X" /> {t("chatStop")}</span>}
             <RoundButton label={t("chatStop")} background={colors.danger} color={colors.text} size={30} onClick={stop}>
               <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" />
             </RoundButton>
           </div>
           : listening
-            // Recording: a red bar with the live waveform, a round ✕ (Y) to drop it, Send (X).
+            // Recording: a red bar with the live waveform, a round ✕ (X) to drop it, Send (Y).
             ? <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 6 }}>
               <LiveWaveform since={recordSince} label={t("voiceRecording")} />
               <RoundButton label={t("cancel")} background={colors.button} color={colors.text} size={36} onClick={discard}>
@@ -444,14 +444,14 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
               </RoundButton>
               <DialogButton className="dsh-pill" onClick={() => { void talk(); }}
                 style={{ flex: "0 0 auto", width: "auto", minWidth: 0, height: 40, padding: "0 12px", borderRadius: 20, background: colors.soft, color: "#0e141b", fontSize: 14, fontWeight: 700, display: "flex", alignItems: "center", gap: 5, whiteSpace: "nowrap" }}>
-                <Glyph letter="X" dark size={18} />{t("voiceSend")}
+                <Glyph letter="Y" dark size={18} />{t("voiceSend")}
               </DialogButton>
             </div>
             : <DialogButton className="dsh-pill" disabled={voice === "recognizing" || sending !== null} onClick={() => { void talk(); }}
               style={{ flex: "0 0 auto", width: "auto", minWidth: 0, height: 40, padding: "0 18px", borderRadius: 20, background: colors.soft, color: "#0e141b", fontSize: 14, fontWeight: 700, opacity: voice === "recognizing" || sending !== null ? 0.7 : 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, whiteSpace: "nowrap" }}>
               <Icon size={17}>{ICONS.mic}</Icon>
               {voice === "recognizing" ? t("voiceRecognizing") : sending !== null ? t("chatSending")
-                : <>{t("voiceBefore")}<Glyph letter="X" dark size={18} />{t("voiceAfter")}</>}
+                : <>{t("voiceBefore")}<Glyph letter="Y" dark size={18} />{t("voiceAfter")}</>}
             </DialogButton>}
         {/* Only how full the context is sits on the button row; the model is set in settings. */}
         {used && !listening && <div style={{ ...mono, flex: busy ? "0 0 auto" : 1, minWidth: 0, display: "flex", justifyContent: "flex-end", fontSize: 11, lineHeight: 1.3, color: colors.dim, whiteSpace: "nowrap" }}>

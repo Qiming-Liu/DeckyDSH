@@ -71,8 +71,8 @@ export const Item = memo(function Item({ t, item, tool, onAnswer }: { t: T; item
         </div>
         {tool && <code style={{ ...mono, fontSize: 12, background: "rgba(0,0,0,.35)", borderRadius: 3, padding: "4px 6px", color: colors.soft, overflowWrap: "anywhere" }}>{tool.input || tool.title}</code>}
         <Focusable flow-children="horizontal" style={{ display: "flex", gap: 6 }}>
-          <DialogButton className="dsh-btn" style={{ flex: 1, minWidth: 0, height: 34, padding: 0, background: colors.soft, color: "#0e141b", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }} onClick={() => onAnswer(item.request, true)}><Glyph letter="X" dark size={16} />{t("chatAllow")}</DialogButton>
-          <DialogButton className="dsh-btn" style={{ flex: 1, minWidth: 0, height: 34, padding: 0, background: colors.button, color: colors.text, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }} onClick={() => onAnswer(item.request, false)}><Glyph letter="Y" size={16} />{t("chatReject")}</DialogButton>
+          <DialogButton className="dsh-btn" style={{ flex: 1, minWidth: 0, height: 34, padding: 0, background: colors.soft, color: "#0e141b", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }} onClick={() => onAnswer(item.request, true)}><Glyph letter="Y" dark size={16} />{t("chatAllow")}</DialogButton>
+          <DialogButton className="dsh-btn" style={{ flex: 1, minWidth: 0, height: 34, padding: 0, background: colors.button, color: colors.text, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }} onClick={() => onAnswer(item.request, false)}><Glyph letter="X" size={16} />{t("chatReject")}</DialogButton>
         </Focusable>
       </div>;
     }

@@ -456,7 +456,7 @@ function DoneStep({ t, status, downloads, onBack }: { t: T; status: RuntimeStatu
   return <>
     <h1 style={h1}>{t("doneTitle")}</h1>
     <div style={{ maxWidth: 900, boxSizing: "border-box", display: "flex", alignItems: "center", gap: 18, padding: "18px 20px", borderRadius: 6, background: "linear-gradient(90deg, rgba(26,159,255,.18), rgba(26,159,255,.04))" }}>
-      <span style={{ width: 52, height: 52, flex: "0 0 52px", borderRadius: "50%", background: colors.soft, color: "#0e141b", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 24, fontWeight: 800 }}>X</span>
+      <span style={{ width: 52, height: 52, flex: "0 0 52px", borderRadius: "50%", background: colors.soft, color: "#0e141b", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 24, fontWeight: 800 }}>Y</span>
       <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
         <span style={{ fontSize: 19, fontWeight: 700 }}>{t("doneTry")}</span>
         <span style={{ fontSize: 14, color: colors.muted }}>{t("doneTryHint")}</span>
