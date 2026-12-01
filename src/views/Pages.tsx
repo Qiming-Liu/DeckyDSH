@@ -1,4 +1,4 @@
-import { toaster } from "@decky/api";
+import { FileSelectionType, openFilePicker, toaster } from "@decky/api";
 import { Focusable, ModalRoot, Navigation, showModal, SidebarNavigation, Toggle } from "@decky/ui";
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { AUTHOR_AVATAR } from "../data/avatar";
@@ -9,7 +9,7 @@ import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
 import { readmeUrl } from "../utils/readme";
 import { openSetupForProvider, openSetupFromStart, settingsPageRoute } from "../utils/routes";
 import { colors, FOCUS_CSS, FOOTER, mono, PAGE_CSS, STATUS_BAR } from "../utils/theme";
-import { modelLabel, PermissionCards, Pill, ProviderIcon } from "./common";
+import { modelLabel, PermissionCards, Pill, ProviderIcon, ReasoningPicker } from "./common";
 import {
   BilibiliIcon, CheckIcon, ChevronRightIcon, ChipIcon, GithubIcon, InfoIcon, PluginMark, PuzzleIcon, ShieldIcon, SlidersIcon,
 } from "./icons";
@@ -30,6 +30,12 @@ const GCM_URL = "https://github.com/Qiming-Liu/Decky-Game-Cheats-Manager#deckygc
 const CREAMDECK_URL = "https://github.com/Qiming-Liu/CreamDeck#creamdeck";
 // A provider with more models than this shows the first few until asked for all.
 const MODELS_SHOWN = 4;
+
+// The speech model's languages (voice.LANGUAGES); "" follows Steam's language.
+const VOICE_LANGUAGES = [
+  ["", "voiceLangSteam"], ["auto", "voiceLangAuto"], ["zh", "voiceLangZh"], ["en", "voiceLangEn"],
+  ["ja", "voiceLangJa"], ["ko", "voiceLangKo"], ["yue", "voiceLangYue"],
+] as const;
 
 function openExternal(url: string) {
   Navigation.NavigateToExternalWeb(url);
@@ -106,6 +112,17 @@ function General({ t, settings, onChange }: { t: T; settings: Settings; onChange
         <Toggle value={settings.show_text_input} onChange={value => onChange({ show_text_input: value })} />
       </Row>
     </RowGroup>
+    {/* Seven choices do not fit beside a row's title, so they wrap under it. */}
+    <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "10px 14px 4px" }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+        <span style={{ fontSize: 16, color: colors.text }}>{t("settingVoiceLanguage")}</span>
+        <span style={{ fontSize: 12, color: colors.muted }}>{t("settingVoiceLanguageDesc")}</span>
+      </div>
+      <Focusable flow-children="horizontal" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+        {VOICE_LANGUAGES.map(([code, label]) => <Button key={code} selected={settings.voice_language === code}
+          style={{ height: 34 }} onClick={() => { if (settings.voice_language !== code) onChange({ voice_language: code }); }}>{t(label)}</Button>)}
+      </Focusable>
+    </div>
 
     <SectionTitle>{t("sectionNotify")}</SectionTitle>
     <RowGroup>
@@ -149,6 +166,8 @@ function ModelPage({ t, settings, onChange }: { t: T; settings: Settings; onChan
       </div>
       {currentVision !== undefined && <Pill tone={currentVision ? "ok" : undefined}>{currentVision ? t("visionYes") : t("modelNoVision")}</Pill>}
     </div>
+    <div style={{ fontSize: 12, color: colors.muted, padding: "0 4px 6px" }}>{t("modelNow")}</div>
+    <ReasoningPicker t={t} model={settings.model} value={settings.reasoning_effort} onChange={value => onChange({ reasoning_effort: value })} />
     {current && !current.has_key && <RowGroup>
       <Row title={t("noKeyTitle", { provider: current.name })} description={t("providerNoKeyDesc", { console: current.console })}>
         <Button selected onClick={() => openSetupForProvider(current.id)}>{t("providerAddKey")}</Button>
@@ -224,6 +243,7 @@ function SafetyPage({ t, settings, onChange }: { t: T; settings: Settings; onCha
       <Row title={t("workspace")} description={<span style={mono}>{settings.workspace}</span>}
         aside={<span style={{ paddingRight: 14 }}><Pill>{t("workspaceAskOnly")}</Pill></span>} />
     </RowGroup>
+    <WritableFolders t={t} settings={settings} onChange={onChange} />
 
     <SectionTitle>{t("sectionPrivacy")}</SectionTitle>
     <RowGroup>
@@ -233,6 +253,40 @@ function SafetyPage({ t, settings, onChange }: { t: T; settings: Settings; onCha
       </Row>
     </RowGroup>
   </div>;
+}
+
+/**
+ * Folders besides the workspace that "Ask me first" writes in without asking, such as
+ * a game folder on the SD card. They change dsh's sandbox, so dsh starts again.
+ */
+function WritableFolders({ t, settings, onChange }: { t: T; settings: Settings; onChange: (changes: Partial<Settings>) => Promise<void> | void }) {
+  const save = async (folders: string[]) => {
+    try {
+      await onChange({ writable_dirs: folders });
+    } catch (error) {
+      toaster.toast({ title: PLUGIN_NAME, body: t("writableFailed", { detail: error instanceof Error ? error.message : "" }), critical: true });
+    }
+  };
+  const add = async () => {
+    let folder: string;
+    try {
+      const picked = await openFilePicker(FileSelectionType.FOLDER, settings.workspace, false, true);
+      folder = picked.realpath || picked.path;
+    } catch { return; }
+    if (folder && !settings.writable_dirs.includes(folder)) await save([...settings.writable_dirs, folder]);
+  };
+  return <>
+    <SectionTitle>{t("writableTitle")}</SectionTitle>
+    <div style={{ fontSize: 12, color: colors.muted, padding: "0 4px 6px" }}>{t("writableDesc")}</div>
+    <RowGroup>
+      {settings.writable_dirs.map(folder => <Row key={folder} title={<span style={mono}>{folder}</span>}>
+        <Button onClick={() => { void save(settings.writable_dirs.filter(entry => entry !== folder)); }}>{t("writableRemove")}</Button>
+      </Row>)}
+      <Row title={t("writableAdd")}>
+        <Button onClick={() => { void add(); }}>{t("writableAdd")}</Button>
+      </Row>
+    </RowGroup>
+  </>;
 }
 
 function feedbackUrl(version: string, system: string) {

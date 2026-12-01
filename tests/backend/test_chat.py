@@ -39,6 +39,8 @@ class FakeDsh:
             future.set_result({"sessionId": f"s{len(FakeDsh.instances)}"})
         elif method == "session/resume":
             future.set_result({"configOptions": []})
+        elif method == "session/close":
+            future.set_result({})
         self.requests.append((method, params, future))
         return future
 
@@ -89,7 +91,9 @@ class ChatTest(unittest.TestCase):
         dsh.prompt().set_result({"stopReason": "end_turn"})
         snapshot = self.service.snapshot(session)
         self.assertFalse(snapshot["busy"])
-        self.assertEqual([item["kind"] for item in snapshot["items"]], ["user", "assistant", "tool"])
+        # A normal end is recorded too, with how long the turn took.
+        self.assertEqual([item["kind"] for item in snapshot["items"]], ["user", "assistant", "tool", "notice"])
+        self.assertEqual(snapshot["items"][3]["code"], "end_turn")
         self.assertEqual(snapshot["items"][1]["text"], "Shader cache.")
         self.assertEqual((snapshot["items"][2]["input"], snapshot["items"][2]["output"]), ("ls ~", "Games"))
         saved = json.loads((self.chats_dir / f"{session}.json").read_text(encoding="utf-8"))
@@ -162,18 +166,40 @@ class ChatTest(unittest.TestCase):
             self.service.send(session, "two")
         self.assertEqual(raised.exception.code, "busy")
 
-    def test_rename_star_archive_and_delete_stay_in_the_plugin(self):
+    def test_rename_and_star_stay_in_the_plugin_and_delete_also_removes_what_dsh_kept(self):
         session = self.start_chat()
         self.service.update(session, {"title": "  Battery tips ", "starred": True})
-        self.service.update(session, {"archived": True})
         meta = self.service.list()[0]
-        self.assertEqual((meta["title"], meta["starred"], meta["archived"]), ("Battery tips", True, True))
+        self.assertEqual((meta["title"], meta["starred"]), ("Battery tips", True))
         with self.assertRaises(chat.ChatError):
             self.service.update(session, {"cwd": "/"})
+        log = paths.DSH_HOME / "sessions" / "--home-deck-DeckyDSH--" / session
+        other = paths.DSH_HOME / "sessions" / "--home-deck-DeckyDSH--" / "another"
+        cache = paths.DSH_HOME / "storages" / "session_projcache" / "sessions" / f"{session}.json"
+        for folder in (log, other, cache.parent):
+            folder.mkdir(parents=True)
+        (log / "session.v4.jsonl.zstd").write_bytes(b"log")
+        cache.write_text("{}", encoding="utf-8")
         self.service.delete(session)
         self.assertEqual(self.service.list(), [])
         self.assertFalse((self.chats_dir / f"{session}.json").exists())
         self.assertEqual(FakeDsh.instances[-1].requests[-1][0], "session/close")
+        self.assertEqual((log.exists(), cache.exists(), other.exists()), (False, False, True))
+        # dsh writes the summary once more after closing; the next start clears what has no log.
+        cache.write_text("{}", encoding="utf-8")
+        kept = cache.with_name("another.json")
+        kept.write_text("{}", encoding="utf-8")
+        self.service.stop()
+        self.start_chat()
+        self.assertEqual((cache.exists(), kept.exists()), (False, True))
+
+    def test_a_running_turn_says_when_it_started(self):
+        session = self.start_chat()
+        self.assertIsNone(self.service.snapshot(session)["started"])
+        self.service.send(session, "hello")
+        self.assertGreater(self.service.snapshot(session)["started"], 0)
+        FakeDsh.instances[-1].prompt().set_result({"stopReason": "end_turn"})
+        self.assertIsNone(self.service.snapshot(session)["started"])
 
     def test_stop_ends_dsh_when_the_turn_left_background_jobs(self):
         session = self.start_chat()
@@ -216,11 +242,11 @@ class ChatTest(unittest.TestCase):
 
     def test_a_finished_reply_is_announced(self):
         heard = []
-        self.service._on_reply = lambda title, reply, failed: heard.append((reply, failed))
+        self.service._on_reply = lambda title, reply, failed, chat_id: heard.append((reply, failed, chat_id))
         session = self.start_chat()
         self.service.send(session, "hello")
         FakeDsh.instances[-1].prompt().set_result({"stopReason": "end_turn"})
-        self.assertEqual(heard, [("", False)])
+        self.assertEqual(heard, [("", False, session)])
         self.assertFalse(plugin_settings.load()["notify_on_reply"])
 
     def test_reopening_the_panel_within_the_minute_keeps_dsh(self):
@@ -255,6 +281,31 @@ class ChatTest(unittest.TestCase):
         self.assertIn("danger-full-access: {sandbox: danger-full-access, approval: never}", patch)
         self.assertIn("- id: session-log-deepseek\n  disabled: true", patch)
         self.assertIn('- id: system-prompt\n  config:\n    personaPrefix: "You are DeckyDSH', patch)
+
+    def test_writable_folders_restate_the_sandbox_row(self):
+        self.assertNotIn("sandbox-policy", chat.profile_patch(dict(plugin_settings.DEFAULTS)))
+        patch = chat.profile_patch(dict(plugin_settings.DEFAULTS, writable_dirs=["/run/media/sd/Games"]))
+        self.assertIn("- id: sandbox-policy\n  config:\n    mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'\n"
+                      "    workspaceRoot: !!js process.cwd()\n"
+                      '    additionalWritableRoots: ["/run/media/sd/Games"]', patch)
+
+    def test_read_only_is_a_preset_new_chats_can_start_with(self):
+        self.assertIn("defaultPreset: read-only", chat.profile_patch(dict(plugin_settings.DEFAULTS, default_permission="read-only")))
+
+    def test_model_and_effort_values_are_read_from_config_options(self):
+        options = [
+            {"id": "model", "currentValue": '["deepseek-official","deepseek-flash"]', "options": [
+                {"group": "deepseek-official", "options": [
+                    {"value": '["deepseek-official","deepseek-flash"]', "name": "DeepSeek-V4.1-Flash"},
+                    {"value": '["deepseek-official","deepseek-v4-pro"]', "name": "DeepSeek-V4-Pro"}]}]},
+            {"id": "reasoning_effort", "currentValue": "high", "options": [
+                {"value": "off", "name": "Off"}, {"value": "high", "name": "High"}]},
+        ]
+        self.assertEqual(chat.model_value(options, "deepseek", "deepseek-v4-pro"), '["deepseek-official","deepseek-v4-pro"]')
+        self.assertIsNone(chat.model_value(options, "openai", "gpt-5"))
+        self.assertEqual(chat.efforts(options), {"options": [{"value": "off", "name": "Off"}, {"value": "high", "name": "High"}],
+                                                 "current": "high"})
+        self.assertEqual(chat.efforts(options[:1]), {"options": [], "current": None})
 
     def test_new_chats_use_the_model_chosen_in_settings_flash_by_default(self):
         self.assertIn("    model: deepseek-flash\n", chat.profile_patch(dict(plugin_settings.DEFAULTS)))

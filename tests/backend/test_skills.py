@@ -331,3 +331,36 @@ class ChatScreenshotTest(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "no screenshot method"):
             agent_context.take_screenshot("/home/deck/DeckyDSH", fail)
+
+
+class AddSkillTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.patches = [mock.patch.object(agent_context, "USER_SKILLS_DIR", root / "skills"),
+                        mock.patch.object(agent_context, "USER_DISABLED_DIR", root / "skills-disabled")]
+        for patch in self.patches:
+            patch.start()
+        self.source = root / "picked" / "my-skill"
+        self.source.mkdir(parents=True)
+
+    def tearDown(self):
+        for patch in self.patches:
+            patch.stop()
+        self.temp.cleanup()
+
+    def test_a_folder_with_a_named_skill_md_is_copied_in(self):
+        (self.source / "SKILL.md").write_text("---\nname: my-skill\ndescription: Does a thing.\n---\nBody\n", encoding="utf-8")
+        self.assertEqual(agent_context.add_user_skill(self.source), "my-skill")
+        self.assertTrue((agent_context.USER_SKILLS_DIR / "my-skill" / "SKILL.md").is_file())
+        with self.assertRaises(agent_context.SkillError) as again:
+            agent_context.add_user_skill(self.source)
+        self.assertEqual(again.exception.code, "exists")
+
+    def test_a_folder_without_a_skill_is_refused(self):
+        with self.assertRaises(agent_context.SkillError) as error:
+            agent_context.add_user_skill(self.source)
+        self.assertEqual(error.exception.code, "no_skill")
+        with self.assertRaises(agent_context.SkillError) as error:
+            agent_context.add_user_skill("relative/folder")
+        self.assertEqual(error.exception.code, "not_folder")

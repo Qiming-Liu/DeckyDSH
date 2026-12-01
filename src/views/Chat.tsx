@@ -7,6 +7,7 @@ import {
   testNotice, acknowledgeTestNotice,
 } from "../utils/backend";
 import { basename, blocks, contextUsed, copyText, errorText, Tool } from "../utils/chat";
+import { onWantedChat, takeWantedChat } from "../utils/openChat";
 import { setPanelVisible } from "../utils/panel";
 import { PLUGIN_NAME, useT } from "../utils/i18n";
 import { openSettingsAt, SETTINGS_ROUTE } from "../utils/routes";
@@ -41,8 +42,11 @@ const TITLE_CSS = quickAccessMenuClasses?.Title ? `.${quickAccessMenuClasses.Tit
 
 // Taking a screenshot waits this long for the Quick Access menu to slide away.
 const SHOT_DELAY_MS = 700;
-// What the next message carries, kept while the panel is closed for a screenshot.
-const kept: { files: string[] } = { files: [] };
+// What an empty chat offers to ask.
+const EXAMPLES = ["chatExample1", "chatExample2", "chatExample3", "chatExample4"] as const;
+// What the next message carries, kept while the panel is closed: for a screenshot,
+// or because the player went back to the game with words half typed.
+const kept: { files: string[]; draft: string } = { files: [], draft: "" };
 
 /** The Quick Access chat, laid out like the design: fixed header and composer, scrolling messages. */
 export default function Chat({ noKey }: { noKey?: boolean }) {
@@ -63,9 +67,12 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
   const [sending, setSending] = useState<string | null>(null);
   // What the player added while a turn was running; sent once the turn finishes.
   const [queued, setQueued] = useState<{ text: string; files: string[] } | null>(null);
+  // A message dsh did not take (it could not start, the network was down): kept to send again.
+  const [failed, setFailed] = useState<{ text: string; files: string[] } | null>(null);
   const busyRef = useRef(false);
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraftState] = useState(() => kept.draft);
+  const setDraft = (text: string) => { kept.draft = text; setDraftState(text); };
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const [busySince, setBusySince] = useState<number | null>(null);
   const [menu, setMenu] = useState<"session" | "history" | "permission" | "add" | null>(null);
@@ -121,7 +128,7 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
 
   // With no chat to show, a new one opens straight away, ready for the first word.
   const showFirstOrNew = (list: ChatMeta[], except?: string) => {
-    const first = list.find(chat => !chat.archived && chat.id !== except);
+    const first = list.find(chat => chat.id !== except);
     if (first) setCurrent(first.id);
     else void startChat();
   };
@@ -137,7 +144,14 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
 
   useEffect(() => {
     void getSettings().then(setSettings);
-    void loadList().then(list => showFirstOrNew(list));
+    // A reply notification that opened the panel names the chat to show.
+    const wanted = takeWantedChat();
+    void loadList().then(list => {
+      if (wanted && list.some(chat => chat.id === wanted)) setCurrent(wanted);
+      else showFirstOrNew(list);
+    });
+    // In a game the panel is only hidden, so the notification reaches it while mounted.
+    return onWantedChat(() => { const id = takeWantedChat(); if (id) setCurrent(id); });
   }, []);
 
   useEffect(() => {
@@ -146,6 +160,7 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
     setSnapshot(null);
     setOpen({});
     setSending(null);
+    setFailed(null);
     if (current) {
       void refresh(current, true);
       // dsh starts and loads this chat while the player is still talking; a failure
@@ -156,9 +171,11 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
 
   useEffect(() => {
     // The running clock ticks in <Elapsed>, so the chat does not re-render every second.
+    // The backend says when the turn was sent, so the clock goes on after the panel was closed.
     if (!snapshot?.busy) { setBusySince(null); return; }
-    setBusySince(previous => previous ?? Date.now());
-  }, [snapshot?.busy]);
+    const started = snapshot.started ? snapshot.started * 1000 : null;
+    setBusySince(previous => started ?? previous ?? Date.now());
+  }, [snapshot?.busy, snapshot?.started]);
 
   useEffect(() => {
     if (!notice) return;
@@ -194,7 +211,7 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
   useEffect(() => {
     if (list.current) list.current.scrollTop = list.current.scrollHeight;
     updateBar();
-  }, [snapshot?.version, height, error, sending]);
+  }, [snapshot?.version, height, error, sending, failed]);
 
   const startChat = async () => {
     setError(null);
@@ -220,12 +237,20 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
   };
   const sendNow = async (text: string, files: string[]) => {
     setError(null);
+    setFailed(null);
     // Shown at once; dsh may still be starting or loading the chat.
     setSending(text);
+    // What was said or typed is kept on a failure, so it costs one press, not saying it again.
+    const keep = () => { setSending(null); setFiles([]); setFailed({ text, files }); };
     const id = current ?? await startChat();
-    if (!id) { setSending(null); return; }
+    if (!id) { keep(); return; }
     const result = await chatSend(id, text, files);
-    if (!result.ok) { setSending(null); setError(errorText(t, result)); return; }
+    if (!result.ok) {
+      // Only in the chat it was meant for: the player may have switched while dsh was starting.
+      if (currentRef.current === id) keep(); else setSending(null);
+      setError(errorText(t, result));
+      return;
+    }
     setFiles([]);
     await refresh(id, true);
     setSending(null);
@@ -278,7 +303,6 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
         } });
       } },
       "-",
-      { label: t("menuArchive"), icon: ICONS.archive, onSelect: () => { void chatUpdate(id, { archived: true }).then(async () => showFirstOrNew(await loadList(), id)); } },
       { label: t("menuDelete"), icon: ICONS.trash, danger: true, onSelect: () => {
         void ask(t("deleteTitle"), t("deleteBody"), true).then(async ok => {
           if (!ok) return;
@@ -291,14 +315,16 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
   };
 
   const historyItems = (): MenuEntry[] => {
-    const others = chats.filter(chat => !chat.archived && chat.id !== current)
+    const others = chats.filter(chat => chat.id !== current)
       .sort((a, b) => Number(!!b.starred) - Number(!!a.starred));
     return others.length
-      ? others.map(chat => ({ label: (chat.starred ? "★ " : "") + (chat.title || t("chatUntitled")), onSelect: () => setCurrent(chat.id) }))
+      // A chat whose turn is still running stands out, so it is easy to go back to.
+      ? others.map(chat => ({ label: (chat.starred ? "★ " : "") + (chat.title || t("chatUntitled")), note: chat.busy ? t("chatRunningNow") : undefined, onSelect: () => setCurrent(chat.id) }))
       : [{ label: t("chatNoHistory"), disabled: true }];
   };
 
   const permissionItems = (): MenuEntry[] => [
+    { label: t("approvalRead"), icon: ICONS.eye, selected: preset === "read-only", onSelect: () => { void choosePreset("read-only"); } },
     { label: t("permissionLabelAsk"), icon: ICONS.hand, selected: preset === "workspace-write", onSelect: () => { void choosePreset("workspace-write"); } },
     { label: t("permissionLabelFull"), icon: ICONS.ban, selected: full, onSelect: () => { void choosePreset("danger-full-access"); } },
   ];
@@ -331,7 +357,7 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
   };
 
   const { voice, heard, recordSince, talk, discard } = useVoice({
-    t, liveText: settings?.live_voice_text ?? true, blocked: sending !== null, send, notify: setNotice,
+    t, liveText: settings?.live_voice_text ?? true, language: settings?.voice_language ?? "", blocked: sending !== null, send, notify: setNotice,
   });
   const pending = snapshot?.items.find((item): item is Extract<ChatItem, { kind: "permission" }> =>
     item.kind === "permission" && item.state === "pending");
@@ -382,7 +408,7 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
         <Icon size={14} color={colors.muted}><path d="m6 9 6 6 6-6" /></Icon>
       </DialogButton>
       <IconButton label={t("chatNew")} onClick={() => { void startChat(); }}><path d="M12 5v14M5 12h14" /></IconButton>
-      <IconButton label={t("chatHistory")} onClick={() => setMenu("history")}><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></IconButton>
+      <IconButton label={t("chatHistory")} onClick={() => { void loadList(); setMenu("history"); }}><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5M12 7v5l3 2" /></IconButton>
       <IconButton label={t("settings")} onClick={() => { Navigation.Navigate(SETTINGS_ROUTE); Navigation.CloseSideMenus(); }}>
         <path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" />
       </IconButton>
@@ -400,7 +426,12 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
             style={{ width: "auto", minWidth: 0, height: 30, padding: "0 12px", fontSize: 13, alignSelf: "flex-start", background: colors.button }}>{t("chatNoKeyOpen")}</DialogButton>
         </div>}
         {!snapshot || snapshot.items.length === 0
-          ? <div style={{ color: colors.muted, fontSize: 13 }}>{t("chatEmpty")}</div>
+          ? sending === null && !failed && <>
+            <div style={{ color: colors.muted, fontSize: 13 }}>{t("chatEmpty")}</div>
+            {/* One press asks; each is something a shipped skill answers. */}
+            {snapshot && !busy && EXAMPLES.map(key => <DialogButton key={key} className="dsh-btn" onClick={() => { void send(t(key)); }}
+              style={{ width: "100%", minWidth: 0, height: "auto", minHeight: 32, padding: "5px 10px", fontSize: 13, lineHeight: 1.35, textAlign: "left", whiteSpace: "normal", background: "rgba(255,255,255,.06)", color: colors.soft, flexShrink: 0 }}>{t(key)}</DialogButton>)}
+          </>
           : shownBlocks.map(block => block.type === "work"
             ? <WorkBlock key={block.index} t={t} block={block} live={busy && block.last}
               open={open[block.index] ?? false} onToggle={onToggle} />
@@ -419,6 +450,21 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
             <div style={{ color: colors.muted, fontSize: 12 }}>{t("chatQueued")}</div>
           </div>
           <RoundButton label={t("chatQueuedCancel")} background={colors.button} color={colors.text} size={26} onClick={() => setQueued(null)}>
+            <path d="M6 6l12 12M18 6 6 18" />
+          </RoundButton>
+        </Focusable>}
+        {failed && <Focusable flow-children="horizontal" style={{ alignSelf: "flex-end", maxWidth: "94%", display: "flex", alignItems: "flex-start", gap: 6 }}>
+          <div style={{ minWidth: 0, display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
+            <div style={{ background: "rgba(227,91,91,.1)", border: "1px dashed rgba(227,91,91,.55)", borderRadius: 10, padding: "6px 10px", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+              {failed.text || failed.files.map(basename).join(", ")}
+            </div>
+            <div style={{ color: colors.danger, fontSize: 12 }}>{t("chatFailed")}</div>
+          </div>
+          <RoundButton label={t("retry")} background={colors.soft} color="#0e141b" size={26} disabled={sending !== null || busy}
+            onClick={() => { void sendNow(failed.text, failed.files); }}>
+            <path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5" />
+          </RoundButton>
+          <RoundButton label={t("chatFailedDrop")} background={colors.button} color={colors.text} size={26} onClick={() => { setFailed(null); setError(null); }}>
             <path d="M6 6l12 12M18 6 6 18" />
           </RoundButton>
         </Focusable>}
@@ -455,8 +501,8 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
             recording they make room for the red bar. */}
         <div style={{ display: listening ? "none" : "flex", flexShrink: 0 }}>
           <IconButton label={t("add")} onClick={() => setMenu("add")} height={40}><path d="M12 5v14M5 12h14" /></IconButton>
-          <IconButton label={full ? t("permissionLabelFull") : t("permissionLabelAsk")} onClick={() => setMenu("permission")} height={40} color={full ? colors.warning : colors.soft}>
-            {full ? ICONS.ban : ICONS.hand}
+          <IconButton label={full ? t("permissionLabelFull") : preset === "read-only" ? t("approvalRead") : t("permissionLabelAsk")} onClick={() => setMenu("permission")} height={40} color={full ? colors.warning : colors.soft}>
+            {full ? ICONS.ban : preset === "read-only" ? ICONS.eye : ICONS.hand}
           </IconButton>
         </div>
         {listening

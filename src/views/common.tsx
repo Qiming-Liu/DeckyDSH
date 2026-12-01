@@ -1,6 +1,6 @@
 import { DialogButton, Focusable, ToggleField } from "@decky/ui";
-import type { ReactNode } from "react";
-import { DEEPSEEK, Permission } from "../utils/backend";
+import { ReactNode, useEffect, useState } from "react";
+import { DEEPSEEK, Permission, reasoningOptions, ReasoningOptions } from "../utils/backend";
 import { useT } from "../utils/i18n";
 import { colors } from "../utils/theme";
 
@@ -74,6 +74,7 @@ export function PermissionCards({ t, value, accepted, onChange, onAccept, compac
   };
   return <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
     <Focusable flow-children="horizontal" style={{ display: "flex", gap: 12 }}>
+      {card("read-only", t("approvalRead"), [t("approvalReadPoint1"), t("approvalReadPoint2")])}
       {card("workspace-write", t("approvalAsk"), [t("approvalAskPoint1"), t("approvalAskPoint2")])}
       {card("danger-full-access", t("approvalFull"), [t("approvalFullPoint1"), t("approvalFullPoint2")])}
     </Focusable>
@@ -90,4 +91,43 @@ export function Actions({ hint, children }: { hint?: ReactNode; children: ReactN
     {hint && <span style={{ marginRight: "auto", fontSize: 14, color: colors.muted }}>{hint}</span>}
     {children}
   </Focusable>;
+}
+
+const EFFORT_NAMES: Record<string, Parameters<T>[0]> = {
+  "": "reasoningDefault", off: "reasoningOff", minimal: "reasoningOff", low: "reasoningLow",
+  medium: "reasoningMedium", high: "reasoningHigh", max: "reasoningMax", xhigh: "reasoningMax",
+};
+
+/**
+ * The reasoning efforts the model in use offers, as buttons (no menu over the page).
+ * dsh reports them for an open chat; the list is read again when the model changes.
+ */
+export function ReasoningPicker({ t, model, value, onChange }: { t: T; model: string; value: string; onChange: (value: string) => void }) {
+  const [offered, setOffered] = useState<ReasoningOptions | null>(null);
+  useEffect(() => {
+    let live = true;
+    // The switch to a new model reaches dsh first; ask once it has answered.
+    const timer = setTimeout(() => { void reasoningOptions().then(next => { if (live) setOffered(next); }).catch(() => undefined); }, 400);
+    return () => { live = false; clearTimeout(timer); };
+  }, [model]);
+  const options = offered?.options ?? [];
+  const chosen = options.some(option => option.value === value) ? value : offered?.current ?? "";
+  return <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "4px 4px 8px" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+      <span style={{ fontSize: 16, color: colors.text }}>{t("reasoningTitle")}</span>
+      <span style={{ fontSize: 12, color: colors.muted }}>
+        {!offered || offered.current === null && !options.length ? t(offered ? "reasoningNone" : "reasoningUnknown") : t("reasoningDesc")}
+      </span>
+    </div>
+    {options.length > 0 && <Focusable flow-children="horizontal" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+      {options.map(option => {
+        const selected = option.value === chosen;
+        const name = EFFORT_NAMES[option.value];
+        return <DialogButton key={option.value} className="dsh-btn" onClick={() => { if (!selected) onChange(option.value); }} style={{
+          width: "auto", minWidth: 0, height: 34, padding: "0 16px", fontSize: 14,
+          background: selected ? colors.soft : colors.button, color: selected ? "#0e141b" : colors.text,
+        }}>{name ? t(name) : option.name}</DialogButton>;
+      })}
+    </Focusable>}
+  </div>;
 }

@@ -13,6 +13,8 @@ type Options = {
   t: T;
   /** Show the words heard so far while recording. */
   liveText: boolean;
+  /** The speech model's language code from Settings; "" follows Steam's language. */
+  language: string;
   /** A turn is running or a message is on its way: talking waits. */
   blocked: boolean;
   send: (text: string) => Promise<void>;
@@ -21,7 +23,7 @@ type Options = {
 };
 
 /** Push-to-talk: talk() starts listening, talk() again sends the words, discard() drops them. */
-export function useVoice({ t, liveText, blocked, send, notify }: Options) {
+export function useVoice({ t, liveText, language, blocked, send, notify }: Options) {
   const [voice, setVoice] = useState<VoiceState>("idle");
   // The recording's start; the bar's clock and waveform tick in LiveWaveform, not here,
   // so the chat does not re-render with them.
@@ -58,8 +60,8 @@ export function useVoice({ t, liveText, blocked, send, notify }: Options) {
     if (voice === "recognizing" || blocked) return;
     if (voice === "idle") {
       notify(null);
-      // Speech is expected in Steam's language: Chinese for a Chinese interface, else detected.
-      const started = await voiceStart(getLanguage().startsWith("zh") ? "zh" : "auto");
+      // Unless Settings names a language, speech is expected in Steam's: Chinese for a Chinese interface, else detected.
+      const started = await voiceStart(language || (getLanguage().startsWith("zh") ? "zh" : "auto"));
       if (!started.ok) {
         notify(started.error === "not_installed" ? t("voiceUnavailable") : errorText(t, started, "voiceError"));
         return;

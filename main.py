@@ -31,17 +31,27 @@ INSTALLER = installer.Installer()
 LOOP: list[asyncio.AbstractEventLoop] = []
 
 
-def _announce_reply(title: str, reply: str, failed: bool) -> None:
-    """Tell the frontend a reply is done, when the player asked for a notification."""
+def _announce_reply(title: str, reply: str, failed: bool, session_id: str = "") -> None:
+    """Tell the frontend a reply is done, when the player asked for a notification.
+    The chat's id lets the notification open that chat."""
     if not LOOP or not plugin_settings.load()["notify_on_reply"]:
         return
     text = " ".join(reply.replace("*", "").replace("`", "").split())
-    sent = decky.emit("chat_reply", title, text[:140], failed)
+    sent = decky.emit("chat_reply", title, text[:140], failed, session_id)
     if asyncio.iscoroutine(sent):
         asyncio.run_coroutine_threadsafe(sent, LOOP[0])
 
 
-CHAT = chat.ChatService(on_reply=_announce_reply)
+def _announce_permission(title: str, what: str) -> None:
+    """Tell the frontend dsh is waiting for an approval; it notifies while the panel is closed."""
+    if not LOOP:
+        return
+    sent = decky.emit("chat_permission", title, " ".join(what.split())[:140])
+    if asyncio.iscoroutine(sent):
+        asyncio.run_coroutine_threadsafe(sent, LOOP[0])
+
+
+CHAT = chat.ChatService(on_reply=_announce_reply, on_permission=_announce_permission)
 VOICE_INSTALLER = voice.VoiceInstaller()
 RECORDER = voice.Recorder()
 LOG = plugin_log.PluginLog(decky.DECKY_PLUGIN_LOG_DIR, "DeckyDSH")
@@ -184,8 +194,16 @@ class Plugin:
         _RECORDING[0] = values["record_activity"]
         if not values["record_activity"]:
             await asyncio.to_thread(ACTIVITY.clear)
-        CHAT.restart()
+        # The model and reasoning effort switch the open chats in place; anything
+        # else needs dsh started again with the new settings.
+        if set(changes) <= {"provider", "model", "reasoning_effort"}:
+            await asyncio.to_thread(CHAT.apply_model)
+        else:
+            CHAT.restart()
         return values
+
+    async def reasoning_options(self) -> dict:
+        return CHAT.reasoning_options()
 
     async def clear_activity(self) -> None:
         """Settings > Safety: forget the activity record but keep recording."""
@@ -207,6 +225,17 @@ class Plugin:
             CHAT.restart()
             return agent_context.list_skills(plugin_settings.load()["disabled_skills"])
         return await asyncio.to_thread(change)
+
+    async def skills_add(self, folder: str) -> dict:
+        """Copy a skill folder (one with a SKILL.md) into the player's own skills."""
+        def add():
+            try:
+                agent_context.add_user_skill(folder)
+            except agent_context.SkillError as error:
+                return {"ok": False, "error": error.code}
+            CHAT.restart()
+            return {"ok": True, "value": agent_context.list_skills(plugin_settings.load()["disabled_skills"])}
+        return await asyncio.to_thread(add)
 
     async def skills_delete(self, skill_id: str) -> list:
         def remove():

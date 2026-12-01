@@ -1,5 +1,5 @@
 import { DialogButton, Focusable } from "@decky/ui";
-import { CSSProperties, memo } from "react";
+import { CSSProperties, memo, useState } from "react";
 import { ChatItem } from "../../utils/backend";
 import { Block, capitalize, Tool } from "../../utils/chat";
 import { useT } from "../../utils/i18n";
@@ -30,20 +30,29 @@ export const WorkBlock = memo(function WorkBlock({ t, block, live, open, onToggl
     </DialogButton>
     {open && <div style={{ display: "flex", flexDirection: "column", gap: 3, paddingLeft: 6 }}>
       {block.thoughts.map((text, index) => <div key={`t${index}`} style={{ fontSize: 12, color: colors.dim, whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: live ? undefined : 54, overflow: "hidden" }}>{text}</div>)}
-      {block.tools.map(tool => <ToolRow key={tool.id} tool={tool} />)}
+      {block.tools.map(tool => <ToolRow key={tool.id} t={t} tool={tool} />)}
     </div>}
   </div>;
 }, (before, after) => before.t === after.t && before.live === after.live && before.open === after.open
   && before.onToggle === after.onToggle && before.block.index === after.block.index
   && sameItems(before.block.tools, after.block.tools) && sameItems(before.block.thoughts, after.block.thoughts));
 
-function ToolRow({ tool }: { tool: Tool }) {
+/** One command; A shows or hides what it printed. A failed one starts open, since its output says why. */
+function ToolRow({ t, tool }: { t: T; tool: Tool }) {
   const running = tool.status !== "completed" && tool.status !== "failed";
+  const failed = tool.status === "failed";
+  const [shown, setShown] = useState<boolean | null>(null);
+  const open = shown ?? failed;
+  const output = tool.output.trim();
   const style: CSSProperties = { ...mono, fontSize: 12, color: colors.muted, display: "flex", gap: 6, overflowWrap: "anywhere" };
-  return <Focusable className="dsh-msg" onActivate={() => undefined} style={style}>
-    <span style={{ color: tool.status === "failed" ? colors.danger : running ? colors.warning : colors.success, flexShrink: 0 }}>{running ? "…" : tool.status === "failed" ? "✗" : "✓"}</span>
-    <span><span style={{ color: colors.soft }}>{tool.title}</span> {tool.input}</span>
-  </Focusable>;
+  return <>
+    <Focusable className="dsh-msg" onActivate={() => setShown(!open)} onClick={() => setShown(!open)} style={style}>
+      <span style={{ color: failed ? colors.danger : running ? colors.warning : colors.success, flexShrink: 0 }}>{running ? "…" : failed ? "✗" : "✓"}</span>
+      <span style={{ flex: 1, minWidth: 0 }}><span style={{ color: colors.soft }}>{tool.title}</span> {tool.input}</span>
+      {!running && <Icon size={12}>{open ? <path d="m6 9 6 6 6-6" /> : <path d="m9 6 6 6-6 6" />}</Icon>}
+    </Focusable>
+    {open && !running && <pre style={{ ...mono, fontSize: 11, lineHeight: 1.4, margin: "0 0 2px 14px", padding: "4px 6px", borderRadius: 3, background: "rgba(0,0,0,.35)", color: failed ? "#ff9b9b" : colors.muted, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{output || t("chatToolOutputNone")}</pre>}
+  </>;
 }
 
 /**
@@ -79,7 +88,8 @@ export const Item = memo(function Item({ t, item, tool, onAnswer }: { t: T; item
     case "notice": {
       const key = `chatNotice${capitalize(item.code)}` as Parameters<T>[0];
       const text = t(key, { detail: item.text });
-      return <div style={{ fontSize: 12, color: item.code === "error" || item.code === "exited" ? colors.danger : colors.muted, overflowWrap: "anywhere" }}>{text === key ? item.code : text}</div>;
+      const tone = item.code === "error" || item.code === "exited" ? colors.danger : item.code === "end_turn" ? colors.dim : colors.muted;
+      return <div style={{ fontSize: 12, color: tone, overflowWrap: "anywhere" }}>{text === key ? item.code : text}</div>;
     }
     default:
       return null;

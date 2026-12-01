@@ -96,6 +96,43 @@ def list_skills(disabled=()) -> list[dict]:
     return result
 
 
+# A skill folder copied in from elsewhere stays small: instructions and a few helpers.
+MAX_SKILL_BYTES = 20 * 1024 * 1024
+
+
+class SkillError(Exception):
+    """Why a folder could not be added as a skill; `code` is translated by the frontend."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def add_user_skill(source: str | Path) -> str:
+    """Copy `source`, a folder holding a SKILL.md with a name, into the player's skills
+    (on). Returns the new skill's id, the folder's name."""
+    folder = Path(source)
+    if not folder.is_absolute() or not folder.is_dir():
+        raise SkillError("not_folder")
+    if not _frontmatter(_read(folder / "SKILL.md")).get("name"):
+        raise SkillError("no_skill")
+    skill_id = folder.name
+    if not SKILL_NAME.match(skill_id):
+        raise SkillError("bad_name")
+    if any((parent / skill_id).exists() for parent in (USER_SKILLS_DIR, USER_DISABLED_DIR, SKILLS_DIR)):
+        raise SkillError("exists")
+    size = 0
+    for path in folder.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            size += path.stat().st_size
+            if size > MAX_SKILL_BYTES:
+                raise SkillError("too_big")
+    USER_SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+    # Links stay links rather than pulling in whatever they point at.
+    shutil.copytree(folder, USER_SKILLS_DIR / skill_id, symlinks=True)
+    return skill_id
+
+
 def _user_folder(skill_id: str, enabled: bool) -> Path:
     if not SKILL_NAME.match(skill_id or ""):
         raise ValueError("bad skill name")

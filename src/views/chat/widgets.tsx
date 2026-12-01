@@ -10,6 +10,7 @@ type T = ReturnType<typeof useT>;
 export const LEVEL_BARS = 24;
 
 export const ICONS = {
+  eye: <><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></>,
   clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
   book: <><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z" /><path d="M5 17a3 3 0 0 1 3-3h11" /></>,
   copy: <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" /></>,
@@ -129,7 +130,8 @@ export function PanelDialog({ t, spec }: { t: T; spec: PanelDialogSpec }) {
   </>;
 }
 
-export type MenuEntry = "-" | { label: string; desc?: string; icon?: ReactNode; selected?: boolean; disabled?: boolean; danger?: boolean; onSelect?: () => void };
+/** `note` is a short accent-coloured word on the right, e.g. "running". */
+export type MenuEntry = "-" | { label: string; desc?: string; note?: string; icon?: ReactNode; selected?: boolean; disabled?: boolean; danger?: boolean; onSelect?: () => void };
 
 /**
  * A menu drawn inside the panel, as in the design. Steam's own context menus
@@ -147,12 +149,15 @@ export function Popover({ entries, position, onClose }: { entries: MenuEntry[]; 
         return <DialogButton key={index} className="dsh-item" disabled={entry.disabled} focusable={!entry.disabled}
           {...(focus ? { autoFocus: true, preferredFocus: true } : {})}
           onClick={() => { onClose(); entry.onSelect?.(); }}
-          style={{ width: "100%", minWidth: 0, minHeight: 34, padding: "4px 8px", background: "transparent", textAlign: "left", display: "flex", alignItems: "center", gap: 8, fontSize: 14, opacity: entry.disabled ? 0.45 : 1, color: entry.danger ? "#ff9b9b" : colors.text }}>
+          style={{ width: "100%", minWidth: 0, minHeight: 34, padding: "4px 8px", background: "transparent", textAlign: "left", display: "flex", alignItems: "center", gap: 8, fontSize: 14, opacity: entry.disabled ? 0.45 : 1, color: entry.danger ? "#ff9b9b" : entry.note ? colors.accentText : colors.text }}>
           {entry.icon && <Icon size={16}>{entry.icon}</Icon>}
           <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.label}</span>
             {entry.desc && <span style={{ fontSize: 11, color: colors.muted, whiteSpace: "normal" }}>{entry.desc}</span>}
           </span>
+          {entry.note && <span style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 5, fontSize: 11 }}>
+            <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: "50%", background: colors.accent }} />{entry.note}
+          </span>}
           {entry.selected && <Icon size={15} color={colors.accent}><path d="m5 12 5 5 9-10" /></Icon>}
         </DialogButton>;
       })}

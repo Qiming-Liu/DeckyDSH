@@ -29,7 +29,7 @@ export interface InstallState {
 }
 
 export type KeyCheck = "ok" | "invalid" | "network" | "no_models";
-export type Permission = "workspace-write" | "danger-full-access";
+export type Permission = "read-only" | "workspace-write" | "danger-full-access";
 
 /** Mirrors settings.DEFAULTS. */
 export interface Settings {
@@ -49,6 +49,12 @@ export interface Settings {
   notify_on_reply: boolean;
   /** Show a text box under the chat for typing with the on-screen keyboard. */
   show_text_input: boolean;
+  /** What the player speaks, as a speech model language code; "" follows Steam's language. */
+  voice_language: string;
+  /** The reasoning effort chats use; "" keeps the provider's default. */
+  reasoning_effort: string;
+  /** Folders besides the workspace that "Ask me first" writes in without asking. */
+  writable_dirs: string[];
 }
 
 /** Mirrors main.Plugin.list_providers(): a provider a key can be added for. */
@@ -79,6 +85,12 @@ export const skillsSetEnabled = callable<[id: string, source: string, enabled: b
 /** The screen as a PNG in the workspace; resolves to its path. */
 export const takeScreenshot = callable<[], ChatResult<string>>("take_screenshot");
 export const skillsDelete = callable<[id: string], SkillInfo[]>("skills_delete");
+/** Copies a folder holding a SKILL.md into the player's skills; `error` is a SkillError code. */
+export const skillsAdd = callable<[folder: string], ChatResult<SkillInfo[]>>("skills_add");
+
+/** The reasoning efforts the current model offers; empty until a chat has opened. */
+export interface ReasoningOptions { options: { value: string; name: string }[]; current: string | null }
+export const reasoningOptions = callable<[], ReasoningOptions>("reasoning_options");
 
 export const getStatus = callable<[], RuntimeStatus>("get_status");
 export const startInstall = callable<[], InstallState>("start_install");
@@ -114,7 +126,6 @@ export interface ChatMeta {
   updated: number;
   busy?: boolean;
   starred?: boolean;
-  archived?: boolean;
   preset?: Permission;
   model?: string;
 }
@@ -131,7 +142,9 @@ export type ChatSnapshot =
   | { version: number; unchanged: true }
   // With `from`, `items` holds only the items from that index on; the ones before it
   // are unchanged since the version the poll sent.
-  | { version: number; unchanged?: false; busy: boolean; title: string; items: ChatItem[]; from?: number; usage: { used: number; size: number } | null; model: string; preset: Permission; starred: boolean };
+  | { version: number; unchanged?: false; busy: boolean; title: string; items: ChatItem[]; from?: number; usage: { used: number; size: number } | null; model: string; preset: Permission; starred: boolean;
+      /** When the running turn was sent, in seconds since the epoch; null while idle. */
+      started: number | null };
 
 export const chatList = callable<[], ChatResult<ChatMeta[]>>("chat_list");
 export const chatNew = callable<[], ChatResult<ChatMeta>>("chat_new");
@@ -139,7 +152,7 @@ export const chatSnapshot = callable<[sessionId: string, version: number], ChatR
 /** Starts dsh and loads the chat in the background, so the first send has nothing to wait for. */
 export const chatPrepare = callable<[sessionId: string], ChatResult<null>>("chat_prepare");
 export const chatSend = callable<[sessionId: string, text: string, files: string[]], ChatResult<{ version: number }>>("chat_send");
-export const chatUpdate = callable<[sessionId: string, changes: { title?: string; starred?: boolean; archived?: boolean }], ChatResult<ChatMeta>>("chat_update");
+export const chatUpdate = callable<[sessionId: string, changes: { title?: string; starred?: boolean }], ChatResult<ChatMeta>>("chat_update");
 export const chatDelete = callable<[sessionId: string], ChatResult<null>>("chat_delete");
 /** The panel closed: stops dsh now, or after the running turn, to free its memory. */
 export const chatRelease = callable<[], ChatResult<null>>("chat_release");

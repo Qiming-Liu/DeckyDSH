@@ -1,8 +1,9 @@
+import { FileSelectionType, openFilePicker, toaster } from "@decky/api";
 import { Focusable, ModalRoot, showModal, Toggle } from "@decky/ui";
 import { useEffect, useState } from "react";
 import { SKILL_TEXT } from "../data/skills";
-import { SkillInfo, skillsDelete, skillsList, skillsSetEnabled } from "../utils/backend";
-import { getLanguage, useT } from "../utils/i18n";
+import { getSettings, SkillInfo, skillsAdd, skillsDelete, skillsList, skillsSetEnabled } from "../utils/backend";
+import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
 import { colors, mono } from "../utils/theme";
 import { TrashIcon } from "./icons";
 import { Button, Row, RowGroup, SectionTitle } from "./shell";
@@ -29,6 +30,23 @@ export default function SkillsPage({ t }: { t: T }) {
     setSkills(list => list?.map(s => s.id === skill.id && s.source === skill.source ? { ...s, enabled } : s) ?? list);
     void run(skillsSetEnabled(skill.id, skill.source, enabled));
   };
+  // A skill is a folder with a SKILL.md, for example one copied onto the SD card or downloaded.
+  const add = async () => {
+    let folder: string;
+    try {
+      const start = (await getSettings().catch(() => null))?.workspace ?? "/home";
+      const picked = await openFilePicker(FileSelectionType.FOLDER, start, false, true);
+      folder = picked.realpath || picked.path;
+    } catch { return; }
+    const result = await skillsAdd(folder);
+    if (result.ok) {
+      setSkills(result.value);
+      toaster.toast({ title: PLUGIN_NAME, body: t("skillAdded") });
+    } else {
+      const key = `skillError${result.error.charAt(0).toUpperCase()}${result.error.slice(1)}` as Parameters<T>[0];
+      toaster.toast({ title: t("skillAdd"), body: t(key), critical: true });
+    }
+  };
   const remove = (skill: SkillInfo) => showModal(<DeleteSkillModal t={t} name={skill.name} onConfirm={() => void run(skillsDelete(skill.id))} />);
 
   const row = (skill: SkillInfo) => {
@@ -49,10 +67,13 @@ export default function SkillsPage({ t }: { t: T }) {
     {failed && <div style={{ fontSize: 13, color: colors.danger, padding: "0 4px 8px" }}>{t("skillsFailed")}</div>}
     <SectionTitle first>{t("skillsShipped")}</SectionTitle>
     <RowGroup>{shipped.map(row)}</RowGroup>
-    {mine.length > 0 && <>
-      <SectionTitle>{t("skillsMine")}</SectionTitle>
-      <RowGroup>{mine.map(row)}</RowGroup>
-    </>}
+    <SectionTitle>{t("skillsMine")}</SectionTitle>
+    <RowGroup>
+      {mine.map(row)}
+      <Row title={t("skillAdd")} description={t("skillAddDesc")}>
+        <Button onClick={() => { void add(); }}>{t("skillAdd")}</Button>
+      </Row>
+    </RowGroup>
   </div>;
 }
 

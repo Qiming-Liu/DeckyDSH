@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import os
 import posixpath
+import re
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -38,6 +40,36 @@ PRESETS = {
 }
 
 
+# How long deleting a chat waits for dsh to close its session.
+CLOSE_TIMEOUT = 5
+# How long after that its files are removed a second time.
+SUMMARY_DELAY = 3.0
+SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def remove_session_files(dsh_home: Path, session_id: str) -> None:
+    """Delete what dsh keeps of one session: its log folder, `sessions/<project>/<id>`,
+    and its cached summary. The id comes from dsh; one that is not a plain name is left alone."""
+    if not SESSION_ID.match(session_id):
+        return
+    for folder in (dsh_home / "sessions").glob(f"*/{session_id}"):
+        if folder.is_dir() and not folder.is_symlink():
+            shutil.rmtree(folder, ignore_errors=True)
+    (dsh_home / "storages" / "session_projcache" / "sessions" / f"{session_id}.json").unlink(missing_ok=True)
+
+
+def remove_orphan_summaries(dsh_home: Path) -> None:
+    """Delete cached summaries whose session log is gone. dsh writes a session's summary once
+    more after closing it, so a deleted chat's summary can come back; this runs while dsh is down."""
+    try:
+        logs = {folder.name for folder in (dsh_home / "sessions").glob("*/*")}
+        for summary in (dsh_home / "storages" / "session_projcache" / "sessions").glob("*.json"):
+            if summary.stem not in logs:
+                summary.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 class ChatError(Exception):
     """A request the frontend made that cannot run; `code` is translated there."""
 
@@ -54,6 +86,13 @@ def profile_patch(values: dict) -> str:
     for name, (sandbox, approval) in PRESETS.items():
         lines.append(f"      {name}: {{sandbox: {sandbox}, approval: {approval}}}")
     lines.append(f"    defaultPreset: {values['default_permission']}")
+    # Folders "workspace-write" may also write in. A patch replaces the row's whole config,
+    # so the shipped mode and workspace root are restated as the base bundle has them.
+    if values.get("writable_dirs"):
+        lines += ["- id: sandbox-policy", "  config:",
+                  "    mode: !!js process.env.DSH_PERMISSION_MODE ?? 'workspace-write'",
+                  "    workspaceRoot: !!js process.cwd()",
+                  f"    additionalWritableRoots: {json.dumps(values['writable_dirs'])}"]
     lines += ["- id: session-log-deepseek", "  disabled: true"]
     # A JSON string is a valid YAML scalar, so the persona needs no YAML quoting rules.
     lines += ["- id: system-prompt", "  config:", f"    personaPrefix: {json.dumps(agent_context.PERSONA)}"]
@@ -92,6 +131,51 @@ def model_name(config_options) -> str:
     return ""
 
 
+def acp_provider(provider: str) -> str:
+    """dsh's provider id for a plugin provider: DeepSeek runs on its official route."""
+    return "deepseek-official" if provider == providers.DEEPSEEK else provider
+
+
+def _option(config_options, option_id: str) -> dict | None:
+    for option in config_options or []:
+        if isinstance(option, dict) and option.get("id") == option_id:
+            return option
+    return None
+
+
+def _choices(option: dict | None) -> list[dict]:
+    """The flat choices of a select option, whose entries may be grouped."""
+    result = []
+    for entry in (option or {}).get("options") or []:
+        if isinstance(entry, dict) and isinstance(entry.get("options"), list):
+            result += [choice for choice in entry["options"] if isinstance(choice, dict)]
+        elif isinstance(entry, dict):
+            result.append(entry)
+    return result
+
+
+def model_value(config_options, provider: str, model: str) -> str | None:
+    """The model option's value for this provider and model, or None when dsh does not offer it."""
+    wanted = [acp_provider(provider), model]
+    for choice in _choices(_option(config_options, "model")):
+        try:
+            if json.loads(choice.get("value", "")) == wanted:
+                return choice["value"]
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def efforts(config_options) -> dict:
+    """The reasoning efforts the session's model offers, and the one in use."""
+    option = _option(config_options, "reasoning_effort")
+    if option is None:
+        return {"options": [], "current": None}
+    return {"options": [{"value": str(choice.get("value", "")), "name": str(choice.get("name", ""))}
+                        for choice in _choices(option)],
+            "current": str(option.get("currentValue", ""))}
+
+
 def summarize_input(raw) -> str:
     if isinstance(raw, dict):
         for key in ("command", "cmd", "path", "file_path", "url", "query"):
@@ -123,6 +207,8 @@ class Chat:
         # A client at an older version than this gets every item again.
         self._full_after = 1
         self.busy = False
+        # When the running turn was sent, for how long it took.
+        self.started = 0.0
         self.usage: dict | None = None
         # Set when Stop interrupts a turn that left background jobs running.
         self.restart_after = False
@@ -158,13 +244,20 @@ RELEASE_DELAY = 60.0
 
 class ChatService:
     def __init__(self, spawn=acp.AcpProcess, chats_dir: Path = CHATS_DIR, release_delay: float = RELEASE_DELAY,
-                 on_reply=None):
+                 on_reply=None, on_permission=None, dsh_home: Path = paths.DSH_HOME):
         self._spawn = spawn
-        # Told when a turn ends: (chat title, the reply's text, whether it failed).
+        # Told when a turn ends: (chat title, the reply's text, whether it failed, the chat's id).
         self._on_reply = on_reply
+        # Told when dsh asks to approve an action: (chat title, what it wants to run).
+        self._on_permission = on_permission
+        # Each open session's config options (model, reasoning effort), as dsh last sent them.
+        self._options: dict[str, list] = {}
+        # The reasoning efforts the last session offered, for Settings > Model.
+        self._efforts: dict = {"options": [], "current": None}
         self._release_delay = release_delay
         self._release_timer: threading.Timer | None = None
         self._dir = chats_dir
+        self._dsh_home = dsh_home
         # _lock guards the chats; it is never held while waiting on dsh, because
         # dsh's replies and updates arrive on a reader thread that needs it.
         self._lock = threading.RLock()
@@ -188,6 +281,8 @@ class ChatService:
             metas = []
         for meta in metas if isinstance(metas, list) else []:
             if isinstance(meta, dict) and isinstance(meta.get("id"), str):
+                # Archiving is gone; chats archived by an earlier version are back in the list.
+                meta.pop("archived", None)
                 chat = Chat(meta)
                 chat.items = None  # Read from disk when the chat is first opened.
                 self._chats[meta["id"]] = chat
@@ -223,6 +318,7 @@ class ChatService:
         self._preset = values["default_permission"]
         paths.DATA_DIR.mkdir(parents=True, exist_ok=True)
         PATCH_FILE.write_text(profile_patch(values), encoding="utf-8")
+        remove_orphan_summaries(self._dsh_home)
         # Device facts and skill list for this start; a failure here must not stop the chat.
         try:
             agent_context.write_instructions(values["workspace"], values["disabled_skills"])
@@ -311,10 +407,11 @@ class ChatService:
         except Exception as error:
             raise ChatError("request_failed", str(error)) from error
         session_id = result["sessionId"]
+        options = self._select_model(process, session_id, result.get("configOptions"))
         now = time.time()
         meta = {"id": session_id, "title": "", "cwd": workspace, "created": now, "updated": now,
-                "preset": self._preset, "model": model_name(result.get("configOptions")),
-                "starred": False, "archived": False}
+                "preset": self._preset, "model": model_name(options),
+                "starred": False}
         with self._lock:
             chat = Chat(meta, [])
             self._chats[session_id] = chat
@@ -330,7 +427,9 @@ class ChatService:
             items = self._items(chat)
             result = {"version": chat.version, "busy": chat.busy, "title": chat.meta.get("title", ""),
                       "usage": chat.usage, "model": chat.meta.get("model", ""),
-                      "preset": chat.meta.get("preset", self._preset), "starred": chat.meta.get("starred", False)}
+                      "preset": chat.meta.get("preset", self._preset), "starred": chat.meta.get("starred", False),
+                      # When the running turn was sent, so its clock survives closing the panel.
+                      "started": chat.started if chat.busy and chat.started else None}
             start = chat.changed_since(version)
             if start is None or start > len(items):
                 result["items"] = list(items)
@@ -349,13 +448,63 @@ class ChatService:
                 live = session_id in self._live and self._process is process
             if not live:
                 try:
-                    process.request("session/resume", {"sessionId": session_id, "cwd": chat.meta["cwd"],
-                                                       "mcpServers": []}).result(REQUEST_TIMEOUT)
+                    result = process.request("session/resume", {"sessionId": session_id, "cwd": chat.meta["cwd"],
+                                                                "mcpServers": []}).result(REQUEST_TIMEOUT)
                 except Exception as error:
                     raise ChatError("resume_failed", str(error)) from error
+                # A chat follows the model chosen in Settings, also one started before the change.
+                options = self._select_model(process, session_id, (result or {}).get("configOptions"))
                 with self._lock:
                     self._live.add(session_id)
+                    if model_name(options):
+                        chat.meta["model"] = model_name(options)
         return process
+
+    def _select_model(self, process: acp.AcpProcess, session_id: str, options) -> list:
+        """Switch a session to the Settings model and reasoning effort where it differs, and
+        return its config options afterwards. A refused switch leaves the session as it was."""
+        values = plugin_settings.load()
+        try:
+            wanted = model_value(options, values["provider"], values["model"])
+            current = (_option(options, "model") or {}).get("currentValue")
+            if wanted is not None and wanted != current:
+                options = process.request("session/set_config_option", {
+                    "sessionId": session_id, "configId": "model", "value": wanted,
+                }).result(REQUEST_TIMEOUT)["configOptions"]
+            offered = efforts(options)
+            effort = values["reasoning_effort"]
+            if (offered["current"] is not None and effort != offered["current"]
+                    and any(choice["value"] == effort for choice in offered["options"])):
+                options = process.request("session/set_config_option", {
+                    "sessionId": session_id, "configId": "reasoning_effort", "value": effort,
+                }).result(REQUEST_TIMEOUT)["configOptions"]
+        except Exception as error:  # noqa: BLE001  The chat keeps working on its old model.
+            import decky
+            decky.logger.warning("could not switch the session's model: %s", error)
+        with self._lock:
+            self._options[session_id] = options or []
+            self._efforts = efforts(options)
+        return options or []
+
+    def apply_model(self) -> None:
+        """Settings changed the model or reasoning effort: every open session switches now,
+        and a dsh started later gets them from its patch."""
+        with self._lock:
+            process = self._process
+            live = [(sid, self._options.get(sid)) for sid in self._live] if process is not None and process.alive else []
+        for session_id, options in live:
+            if options:
+                options = self._select_model(process, session_id, options)
+                with self._lock:
+                    chat = self._chats.get(session_id)
+                    if chat is not None and model_name(options):
+                        chat.meta["model"] = model_name(options)
+                        chat.version += 1
+
+    def reasoning_options(self) -> dict:
+        """The reasoning efforts the current model offers ("options" is empty before any chat opened)."""
+        with self._lock:
+            return {"options": list(self._efforts["options"]), "current": self._efforts["current"]}
 
     def prepare(self, session_id: str) -> None:
         """Start dsh and load the shown chat ahead of time, so sending it needs no wait."""
@@ -377,6 +526,7 @@ class ChatService:
                 raise ChatError("busy")
             self._keep()
             chat.busy = True  # Held while dsh starts or resumes, so a second send is refused.
+            chat.started = time.time()
         try:
             process = self._ensure_live(session_id, chat)
         except Exception:
@@ -425,13 +575,13 @@ class ChatService:
         raise ChatError("no_request")
 
     def update(self, session_id: str, changes: dict) -> dict:
-        """Rename, star or archive a chat; these live in the plugin, not in dsh."""
+        """Rename or star a chat; these live in the plugin, not in dsh."""
         with self._lock:
             chat = self._chat(session_id)
             for key, value in changes.items():
                 if key == "title" and isinstance(value, str) and value.strip():
                     chat.meta["title"] = value.strip()[:80]
-                elif key in ("starred", "archived") and isinstance(value, bool):
+                elif key == "starred" and isinstance(value, bool):
                     chat.meta[key] = value
                 else:
                     raise ChatError("bad_change", key)
@@ -440,7 +590,8 @@ class ChatService:
             return dict(chat.meta)
 
     def delete(self, session_id: str) -> None:
-        """Forget a chat. dsh cannot delete a session; it is closed and left in DSH_HOME."""
+        """Forget a chat. dsh has no request to delete a session, so it is closed there and
+        the plugin removes what dsh kept of it in DSH_HOME."""
         with self._lock:
             chat = self._chat(session_id)
             if chat.busy:
@@ -452,7 +603,17 @@ class ChatService:
             (self._dir / f"{session_id}.json").unlink(missing_ok=True)
             self._save()
         if live and process is not None and process.alive:
-            process.request("session/close", {"sessionId": session_id})
+            try:
+                # dsh lets go of the session's files before they are removed.
+                process.request("session/close", {"sessionId": session_id}).result(CLOSE_TIMEOUT)
+            except Exception:  # noqa: BLE001  The chat is gone from the plugin either way.
+                pass
+        remove_session_files(self._dsh_home, session_id)
+        # dsh writes the closed session's summary a moment after answering; take that one too.
+        again = threading.Timer(SUMMARY_DELAY, remove_session_files, (self._dsh_home, session_id))
+        again.name = "dsh-forget"
+        again.daemon = True
+        again.start()
 
     def _chat(self, session_id: str) -> Chat:
         chat = self._chats.get(session_id)
@@ -475,9 +636,10 @@ class ChatService:
             if error is not None:
                 items.append({"kind": "notice", "code": "error", "text": str(error)[:TEXT_LIMIT]})
             else:
+                # Every turn says how it ended; a normal end also says how long it took.
                 reason = (future.result() or {}).get("stopReason", "end_turn")
-                if reason != "end_turn":
-                    items.append({"kind": "notice", "code": reason, "text": ""})
+                seconds = max(1, round(time.time() - chat.started)) if chat.started else 0
+                items.append({"kind": "notice", "code": reason, "text": str(seconds) if reason == "end_turn" else ""})
             for item in items:
                 if item.get("kind") == "permission" and item["state"] == "pending":
                     item["state"] = "cancelled"
@@ -492,7 +654,7 @@ class ChatService:
             threading.Thread(target=self.restart, name="dsh-restart", daemon=True).start()
         if self._on_reply is not None:
             try:
-                self._on_reply(title, reply, error is not None)
+                self._on_reply(title, reply, error is not None, session_id)
             except Exception:  # noqa: BLE001  A failed notification must not break the chat.
                 pass
 
@@ -503,6 +665,9 @@ class ChatService:
             chat = self._chats.get(params.get("sessionId", ""))
             update = params.get("update") or {}
             if chat is None or not isinstance(update, dict):
+                return
+            if update.get("sessionUpdate") == "config_option_update":
+                self._on_config(params.get("sessionId", ""), update)
                 return
             index = self._apply(self._items(chat), chat, update)
             if index is not None:
@@ -546,6 +711,13 @@ class ChatService:
             return len(items)
         return None
 
+    def _on_config(self, session_id: str, update: dict) -> None:
+        """dsh changed a session's options on its own (config_option_update)."""
+        options = update.get("configOptions")
+        if isinstance(options, list):
+            self._options[session_id] = options
+            self._efforts = efforts(options)
+
     def _on_request(self, message_id, method: str, params: dict) -> None:
         with self._lock:
             process = self._process
@@ -561,6 +733,14 @@ class ChatService:
             items = self._items(chat)
             items.append({"kind": "permission", "request": json.dumps(message_id), "tool": tool, "state": "pending"})
             chat.changed(len(items) - 1)
+            asked = next((item for item in items if item.get("kind") == "tool" and item.get("id") == tool), {})
+            what = asked.get("input") or asked.get("title") or (params.get("toolCall") or {}).get("title") or ""
+            title = chat.meta.get("title", "")
+        if self._on_permission is not None:
+            try:
+                self._on_permission(title, str(what))
+            except Exception:  # noqa: BLE001  A failed notification must not hold up the request.
+                pass
 
     def _on_exit(self, code, stderr: str) -> None:
         with self._lock:
