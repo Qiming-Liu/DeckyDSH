@@ -1,13 +1,13 @@
 import { Dropdown, Focusable, ModalRoot, Navigation, showModal, SidebarNavigation, Toggle } from "@decky/ui";
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { AUTHOR_AVATAR } from "../data/avatar";
-import { DEEPSEEK, getSettings, getStatus, listProviders, Permission, ProviderInfo, RuntimeStatus, saveSettings, Settings } from "../utils/backend";
+import { defaultModel, DEEPSEEK, getSettings, getStatus, listProviders, Permission, ProviderInfo, RuntimeStatus, saveSettings, Settings } from "../utils/backend";
 import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
 import { readmeUrl } from "../utils/readme";
-import { openSetupFromStart, SETUP_ROUTE } from "../utils/routes";
+import { openSetupForProvider, openSetupFromStart, SETUP_ROUTE } from "../utils/routes";
 import { colors, FOCUS_CSS, FOOTER, mono, PAGE_CSS, STATUS_BAR } from "../utils/theme";
 import {
-  BanIcon, BellIcon, BilibiliIcon, ChevronRightIcon, ChipIcon, ClockIcon, FolderIcon, GithubIcon, HandIcon, InfoIcon,
+  BanIcon, BellIcon, BilibiliIcon, ChevronRightIcon, ChipIcon, ClockIcon, FolderIcon, GithubIcon, HandIcon, InfoIcon, KeyIcon,
   PluginMark, PuzzleIcon, RestartIcon, ShieldIcon, SlidersIcon, WaveIcon,
 } from "./icons";
 import { CREAMDECK_LOGO, GCM_LOGO } from "../data/recommended";
@@ -73,6 +73,8 @@ export function SettingsPage() {
     <SidebarNavigation title={title as unknown as string} showTitle pages={[
       { identifier: "general", title: t("settingsGeneral"), hideTitle: true, icon: <SlidersIcon />,
         content: settings ? <General t={t} settings={settings} onChange={change} /> : null },
+      { identifier: "model", title: t("settingsModel"), hideTitle: true, icon: <ChipIcon />,
+        content: settings ? <ModelPage t={t} settings={settings} onChange={change} /> : null },
       { identifier: "skills", title: t("settingsSkills"), hideTitle: true, icon: <PuzzleIcon />, content: <SkillsPage t={t} /> },
       { identifier: "about", title: t("settingsAbout"), hideTitle: true, icon: <InfoIcon />, content: <About t={t} status={status} /> },
     ]} />
@@ -85,16 +87,6 @@ function General({ t, settings, onChange }: { t: T; settings: Settings; onChange
     if (preset === "danger-full-access" && !settings.risk_accepted) { Navigation.Navigate(SETUP_ROUTE); return; }
     onChange({ default_permission: preset });
   };
-  const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  useEffect(() => { void listProviders().then(setProviders); }, []);
-  // One list of every keyed provider's models; the value carries both halves.
-  const models = providers.filter(entry => entry.has_key).flatMap(entry => entry.models.map(model => ({
-    data: `${entry.id}|${model}`,
-    label: `${entry.name} · ${entry.id === DEEPSEEK ? t(model === "deepseek-flash" ? "modelFlash" : "modelPro") : model}`,
-  })));
-  const current = `${settings.provider}|${settings.model}`;
-  if (providers.length && !models.some(option => option.data === current))
-    models.unshift({ data: current, label: `${settings.provider} · ${settings.model}` });
   const option = (preset: Permission, label: string, icon: ReactNode) =>
     <Button selected={settings.default_permission === preset} onClick={() => choose(preset)}>{icon}{label}</Button>;
   return <div style={{ padding: "0 8px 16px 0" }}>
@@ -116,15 +108,6 @@ function General({ t, settings, onChange }: { t: T; settings: Settings; onChange
       </Row>
     </RowGroup>
 
-    <SectionTitle>{t("sectionModel")}</SectionTitle>
-    <RowGroup>
-      <Row icon={<ChipIcon />} title={t("settingModel")} description={t("settingModelDesc")} />
-      <div style={{ padding: "0 16px 12px" }}>
-        <Dropdown rgOptions={models} selectedOption={current} menuLabel={t("settingModel")}
-          onChange={choice => { const [provider, model] = String(choice.data).split("|"); onChange({ provider, model }); }} />
-      </div>
-    </RowGroup>
-
     <SectionTitle>{t("sectionData")}</SectionTitle>
     <RowGroup>
       {/* The key, runtime and speech recognition are all changed by going through setup again. */}
@@ -135,6 +118,44 @@ function General({ t, settings, onChange }: { t: T; settings: Settings; onChange
       <Row icon={<ClockIcon />} title={t("settingActivity")} description={t("settingActivityDesc")}>
         <Toggle value={settings.record_activity} onChange={value => onChange({ record_activity: value })} />
       </Row>
+    </RowGroup>
+  </div>;
+}
+
+/** Settings > Model: which provider new chats use, which of its models, and each provider's key. */
+function ModelPage({ t, settings, onChange }: { t: T; settings: Settings; onChange: (changes: Partial<Settings>) => void }) {
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  useEffect(() => { void listProviders().then(setProviders); }, []);
+  const current = providers.find(entry => entry.id === settings.provider);
+  const label = (model: string) => settings.provider === DEEPSEEK ? t(model === "deepseek-flash" ? "modelFlash" : "modelPro") : model;
+  const models = (current?.models ?? []).map(model => ({ data: model, label: label(model) }));
+  if (current && !current.models.includes(settings.model)) models.unshift({ data: settings.model, label: label(settings.model) });
+  const use = async (provider: string) => {
+    const model = await defaultModel(provider);
+    if (model) onChange({ provider, model });
+  };
+
+  return <div style={{ padding: "0 8px 16px 0" }}>
+    <SectionTitle first>{t("sectionModel")}</SectionTitle>
+    <RowGroup>
+      <Row icon={<ChipIcon />} title={t("settingModel")} description={t("settingModelDesc", { provider: current?.name ?? "" })} />
+      <div style={{ padding: "0 16px 12px" }}>
+        <Dropdown rgOptions={models} selectedOption={settings.model} menuLabel={t("settingModel")}
+          onChange={choice => onChange({ model: String(choice.data) })} />
+      </div>
+    </RowGroup>
+
+    <SectionTitle>{t("sectionProvider")}</SectionTitle>
+    <RowGroup>
+      {providers.map(entry => {
+        const inUse = entry.id === settings.provider;
+        return <Row key={entry.id} icon={<KeyIcon />} title={entry.name}
+          description={entry.has_key ? t("providerKeySaved", { count: String(entry.models.length) }) : t("providerNoKey", { console: entry.console })}>
+          {entry.has_key && <Button selected={inUse} disabled={inUse} onClick={() => { void use(entry.id); }}>
+            {inUse ? t("providerInUse") : t("providerUse")}</Button>}
+          <Button onClick={() => openSetupForProvider(entry.id)}>{entry.has_key ? t("providerReplaceKey") : t("providerAddKey")}</Button>
+        </Row>;
+      })}
     </RowGroup>
   </div>;
 }

@@ -7,7 +7,7 @@ import {
 } from "../utils/backend";
 import { megabytes } from "../utils/format";
 import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
-import { takeSetupStartOver } from "../utils/routes";
+import { takeSetupProvider, takeSetupStartOver } from "../utils/routes";
 import QrCode from "./QrCode";
 import { buttonStyle, colors, FOCUS_CSS, FOOTER, mono, STATUS_BAR } from "../utils/theme";
 import {
@@ -285,11 +285,13 @@ function KeyStep({ t, onNext }: { t: T; onNext: () => void }) {
   const [result, setResult] = useState<KeyCheck | "checking" | null>(null);
   const [list, setList] = useState<ProviderInfo[]>([]);
   const [provider, setProvider] = useState(DEEPSEEK);
+  // Settings > Model opens this step with the provider whose key is being added.
+  const [chosen] = useState(takeSetupProvider);
 
   useEffect(() => {
     void Promise.all([listProviders(), getSettings()]).then(([providers, values]) => {
       setList(providers);
-      setProvider(values.provider);
+      setProvider(chosen ?? values.provider);
     });
   }, []);
   const info = list.find(entry => entry.id === provider);

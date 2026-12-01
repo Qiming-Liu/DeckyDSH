@@ -61,6 +61,8 @@ export interface ProviderInfo {
 }
 export const DEEPSEEK = "deepseek";
 export const listProviders = callable<[], ProviderInfo[]>("list_providers");
+/** The model a keyed provider starts on when picked, or null when it has none. */
+export const defaultModel = callable<[provider: string], string | null>("default_model");
 
 /** Mirrors agent_context.list_skills(): a shipped skill or one added on the device. */
 export interface SkillInfo {

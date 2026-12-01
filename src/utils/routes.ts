@@ -17,3 +17,18 @@ export function takeSetupStartOver() {
   startOver = false;
   return value;
 }
+
+let keyProvider: string | null = null;
+
+/** Opens setup's key step with a provider already picked, to add or replace its key. */
+export function openSetupForProvider(provider: string) {
+  keyProvider = provider;
+  openSetupFromStart();
+}
+
+/** Read once by the key step as it opens; null keeps the provider in use. */
+export function takeSetupProvider() {
+  const value = keyProvider;
+  keyProvider = null;
+  return value;
+}
