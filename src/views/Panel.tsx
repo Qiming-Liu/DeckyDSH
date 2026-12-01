@@ -7,6 +7,10 @@ import { SETUP_ROUTE } from "../utils/routes";
 import { colors } from "../utils/theme";
 import Chat from "./Chat";
 
+// Setup runs on its own page and its downloads in the background, so the panel
+// looks again until everything it waits for is in.
+const RECHECK_MS = 2000;
+
 function open(route: string) {
   Navigation.Navigate(route);
   Navigation.CloseSideMenus();
@@ -23,6 +27,14 @@ export default function Panel() {
     getStatus().then(next => { if (live) setStatus(next); }, () => { if (live) setFailed(true); });
     return () => { live = false; };
   }, []);
+  const waiting = !!status && status.supported
+    && (!status.installed || !status.has_api_key || (status.voice_supported && !status.voice_installed));
+  useEffect(() => {
+    if (!waiting) return;
+    let live = true;
+    const timer = setInterval(() => { void getStatus().then(next => { if (live) setStatus(next); }, () => undefined); }, RECHECK_MS);
+    return () => { live = false; clearInterval(timer); };
+  }, [waiting]);
 
   if (failed) return <PanelSection><PanelSectionRow>{t("statusFailed")}</PanelSectionRow></PanelSection>;
   if (!status) return <PanelSection><PanelSectionRow>{t("checking")}</PanelSectionRow></PanelSection>;

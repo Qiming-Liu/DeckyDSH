@@ -1,4 +1,4 @@
-import { DialogButton, Focusable, Navigation, TextField } from "@decky/ui";
+import { DialogButton, Focusable, Navigation, QuickAccessTab, TextField } from "@decky/ui";
 import { CSSProperties, ReactNode, useEffect, useRef, useState } from "react";
 import {
   addApiKey, DEEPSEEK, getInstallState, getSettings, getStatus, InstallState, KeyCheck, keyHandoffStart, keyHandoffState,
@@ -405,7 +405,7 @@ function ApprovalStep({ t, onBack, onNext }: { t: T; onBack: () => void; onNext:
       <PermissionCards t={t} value={permission} accepted={accepted} onChange={setPermission} onAccept={setAccepted} />
     </div>
     <div style={{ maxWidth: 820, fontSize: 13, color: colors.muted }}>
-      <span style={{ color: colors.warning }}>{t("approvalNoteLead")}</span> {t("approvalNote")}
+      {t("approvalNote")}
     </div>
     <Actions>
       <Button onClick={onBack}>{t("back")}</Button>
@@ -462,7 +462,7 @@ function DoneStep({ t, status, downloads, onBack }: { t: T; status: RuntimeStatu
     {summary}
     <div style={{ fontSize: 14, color: status.has_api_key ? colors.muted : colors.warning }}>{status.has_api_key ? t("doneChangeLater") : t("noKeyLater")}</div>
     <Actions>
-      <Button primary onClick={() => { Navigation.NavigateBack(); Navigation.OpenQuickAccessMenu(); }}>{t("startUsing")}</Button>
+      <Button primary onClick={() => { Navigation.NavigateBack(); Navigation.OpenQuickAccessMenu(QuickAccessTab.Decky); }}>{t("startUsing")}</Button>
     </Actions>
   </>;
 }
