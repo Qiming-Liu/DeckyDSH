@@ -262,7 +262,7 @@ function KeyStep({ t, onNext }: { t: T; onNext: () => void }) {
     <div style={{ fontSize: 14, color: colors.muted }}>
       {info?.has_key ? t("keySaved") : t("keyCreate", { console: consoleUrl })}
     </div>
-    <Actions hint={t("keyOtherHint", { provider: name })}>
+    <Actions>
       <Button onClick={() => setMode("providers")}>{t("keyChangeProvider")}</Button>
       <Button onClick={() => setMode("manual")}>{t("keyTypeIt")}</Button>
       <Button onClick={onNext}>{t("keyLater")}</Button>
@@ -371,7 +371,7 @@ function ManualKey({ t, provider, name, consoleUrl, info, onSaved, onBack, onPro
         onChange={event => { setKey(event.currentTarget.value); setResult(null); }} />
       <div style={{ fontSize: 15, color }}>{message}</div>
     </div>
-    <Actions hint={t("keyOtherHint", { provider: name })}>
+    <Actions>
       <Button onClick={onProviders}>{t("keyChangeProvider")}</Button>
       {onBack && <Button onClick={onBack}>{t("keyBackToPhone")}</Button>}
       <Button onClick={onLater}>{t("keyLater")}</Button>
@@ -460,7 +460,7 @@ function DoneStep({ t, status, downloads, onBack }: { t: T; status: RuntimeStatu
       </div>
     </div>
     {summary}
-    <div style={{ fontSize: 14, color: colors.muted }}>{t("doneChangeLater")}</div>
+    <div style={{ fontSize: 14, color: status.has_api_key ? colors.muted : colors.warning }}>{status.has_api_key ? t("doneChangeLater") : t("noKeyLater")}</div>
     <Actions>
       <Button primary onClick={() => { Navigation.NavigateBack(); Navigation.OpenQuickAccessMenu(); }}>{t("startUsing")}</Button>
     </Actions>

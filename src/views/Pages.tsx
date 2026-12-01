@@ -8,7 +8,7 @@ import {
 } from "../utils/backend";
 import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
 import { readmeUrl } from "../utils/readme";
-import { openSetupForProvider, openSetupFromStart } from "../utils/routes";
+import { openSetupForProvider, openSetupFromStart, takeSettingsPage } from "../utils/routes";
 import { colors, FOCUS_CSS, FOOTER, mono, PAGE_CSS, STATUS_BAR } from "../utils/theme";
 import { modelLabel, PermissionCards, Pill, ProviderIcon } from "./common";
 import {
@@ -46,6 +46,8 @@ export function SettingsPage() {
   const t = useT();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
+  // The chat's "no key yet" note opens Settings at Model.
+  const [page, setPage] = useState(() => takeSettingsPage() ?? "general");
 
   useEffect(() => {
     void getSettings().then(setSettings);
@@ -81,7 +83,7 @@ export function SettingsPage() {
 
   return <div style={{ paddingTop: STATUS_BAR, paddingBottom: FOOTER, height: "100%", boxSizing: "border-box" }}>
     <style>{FOCUS_CSS + PAGE_CSS}</style>
-    <SidebarNavigation title={title as unknown as string} showTitle pages={[
+    <SidebarNavigation title={title as unknown as string} showTitle page={page} onPageRequested={setPage} pages={[
       { identifier: "general", title: t("settingsGeneral"), hideTitle: true, icon: <SlidersIcon />,
         content: settings ? <General t={t} settings={settings} onChange={change} /> : null },
       { identifier: "model", title: t("settingsModel"), hideTitle: true, icon: <ChipIcon />,
@@ -143,6 +145,11 @@ function ModelPage({ t, settings, onChange }: { t: T; settings: Settings; onChan
       </div>
       {currentVision !== undefined && <Pill tone={currentVision ? "ok" : undefined}>{currentVision ? t("visionYes") : t("modelNoVision")}</Pill>}
     </div>
+    {current && !current.has_key && <RowGroup>
+      <Row title={t("noKeyTitle", { provider: current.name })} description={t("providerNoKeyDesc", { console: current.console })}>
+        <Button selected onClick={() => openSetupForProvider(current.id)}>{t("providerAddKey")}</Button>
+      </Row>
+    </RowGroup>}
 
     {keyed.map(entry => {
       // Models that can see screenshots first; the one in use always shows.

@@ -194,7 +194,6 @@ export const en = {
   phoneStep3: "Tap Send; the key is checked here and setup moves on",
   keyCreate: "No key yet? Create one at {console}. Listing models costs nothing.",
   keySavedShort: "Key saved",
-  keyOtherHint: "Not using {provider}?",
   keyChangeProvider: "Change provider",
   keyTypeIt: "Type it in",
   keyBackToPhone: "Back to the QR code",
@@ -247,6 +246,11 @@ export const en = {
   sectionHelp: "Having trouble",
   logLatest: "Latest: {line}",
   sectionAuthor: "Author",
+  noKeyLater: "No API key yet. Add one any time in Settings › Model.",
+  noKeyTitle: "{provider} has no key yet",
+  providerNoKeyDesc: "Chats can't start without one. Create a key at {console}.",
+  chatNoKey: "No API key yet, so the agent can't reply.",
+  chatNoKeyOpen: "Add a key in Settings",
 };
 
 export type Translations = typeof en;
@@ -446,7 +450,6 @@ export const zhCN: Translations = {
   phoneStep3: "点发送，这里会自动检查并进入下一步",
   keyCreate: "还没有 Key？在 {console} 创建，查询模型不扣费。",
   keySavedShort: "已存 Key",
-  keyOtherHint: "不用 {provider}？",
   keyChangeProvider: "换个厂商",
   keyTypeIt: "用键盘输入",
   keyBackToPhone: "返回扫码",
@@ -499,6 +502,11 @@ export const zhCN: Translations = {
   sectionHelp: "遇到问题",
   logLatest: "最近一条：{line}",
   sectionAuthor: "作者",
+  noKeyLater: "还没有填 API Key，之后随时可以在 设置 › 模型 里填。",
+  noKeyTitle: "{provider} 还没有 Key",
+  providerNoKeyDesc: "没有 Key 不能开始对话。在 {console} 创建。",
+  chatNoKey: "还没有 API Key，agent 还不能回复。",
+  chatNoKeyOpen: "去设置里填 Key",
 };
 
 export const zhTW: Translations = {
@@ -696,7 +704,6 @@ export const zhTW: Translations = {
   phoneStep3: "點傳送，這裡會自動檢查並進入下一步",
   keyCreate: "還沒有 Key？在 {console} 建立，查詢模型不扣費。",
   keySavedShort: "已存 Key",
-  keyOtherHint: "不用 {provider}？",
   keyChangeProvider: "換個廠商",
   keyTypeIt: "用鍵盤輸入",
   keyBackToPhone: "返回掃碼",
@@ -749,4 +756,9 @@ export const zhTW: Translations = {
   sectionHelp: "遇到問題",
   logLatest: "最近一筆：{line}",
   sectionAuthor: "作者",
+  noKeyLater: "還沒有填 API Key，之後隨時可以在 設定 › 模型 裡填。",
+  noKeyTitle: "{provider} 還沒有 Key",
+  providerNoKeyDesc: "沒有 Key 不能開始對話。在 {console} 建立。",
+  chatNoKey: "還沒有 API Key，agent 還不能回覆。",
+  chatNoKeyOpen: "去設定裡填 Key",
 };

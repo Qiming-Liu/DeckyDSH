@@ -32,3 +32,19 @@ export function takeSetupProvider() {
   keyProvider = null;
   return value;
 }
+
+let settingsPage: string | null = null;
+
+/** Opens Settings at one of its pages, by the page's identifier. */
+export function openSettingsAt(page: string) {
+  settingsPage = page;
+  Navigation.Navigate(SETTINGS_ROUTE);
+  Navigation.CloseSideMenus();
+}
+
+/** Read once by Settings as it opens; null opens the first page. */
+export function takeSettingsPage() {
+  const value = settingsPage;
+  settingsPage = null;
+  return value;
+}

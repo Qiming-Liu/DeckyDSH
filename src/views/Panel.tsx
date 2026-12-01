@@ -12,7 +12,7 @@ function open(route: string) {
   Navigation.CloseSideMenus();
 }
 
-/** The Quick Access content: the installer's entry until dsh is set up, then the chat. */
+/** The Quick Access content: the installer's entry until the runtime and voice are in, then the chat. */
 export default function Panel() {
   const t = useT();
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
@@ -36,7 +36,7 @@ export default function Panel() {
 
   // Voice is the only input, so speech recognition is part of setup where this CPU can run it.
   const voiceReady = status.voice_installed || !status.voice_supported;
-  if (!status.installed || !status.has_api_key || !voiceReady) {
+  if (!status.installed || !voiceReady) {
     // PanelSection titles are upper-cased by Steam, which mangles the product name.
     return <PanelSection>
       <PanelSectionRow><div style={{ fontSize: 16, fontWeight: 700, color: colors.text }}>{t("setupTitle")}</div></PanelSectionRow>
@@ -50,5 +50,6 @@ export default function Panel() {
     </PanelSection>;
   }
 
-  return <Chat />;
+  // Without a key the plugin still opens; the chat says where to add one.
+  return <Chat noKey={!status.has_api_key} />;
 }

@@ -9,7 +9,7 @@ import {
 import { basename, blocks, contextUsed, copyText, errorText, Tool } from "../utils/chat";
 import { setPanelVisible } from "../utils/panel";
 import { PLUGIN_NAME, useT } from "../utils/i18n";
-import { SETTINGS_ROUTE } from "../utils/routes";
+import { openSettingsAt, SETTINGS_ROUTE } from "../utils/routes";
 import { colors, mono } from "../utils/theme";
 import { Item, WorkBlock } from "./chat/Messages";
 import { usePanelSize } from "./chat/usePanelSize";
@@ -45,7 +45,7 @@ const SHOT_DELAY_MS = 700;
 const kept: { files: string[]; skill: string | null } = { files: [], skill: null };
 
 /** The Quick Access chat, laid out like the design: fixed header and composer, scrolling messages. */
-export default function Chat() {
+export default function Chat({ noKey }: { noKey?: boolean }) {
   const t = useT();
   const [chats, setChats] = useState<ChatMeta[]>([]);
   const [current, setCurrent] = useState<string | null>(null);
@@ -382,6 +382,11 @@ export default function Chat() {
         {bar && <div style={{ position: "absolute", left: 0, right: 0, top: `${bar.top}%`, height: `${bar.size}%`, borderRadius: 2, background: "rgba(255,255,255,.45)" }} />}
       </div>
       <Focusable ref={list} className="dsh-list" onScroll={updateBar} style={{ height: "100%", display: "flex", flexDirection: "column", gap: 8 }}>
+        {noKey && <div style={{ border: "1px solid rgba(245,185,66,.45)", background: "rgba(245,185,66,.08)", borderRadius: 4, padding: "8px 10px", display: "flex", flexDirection: "column", gap: 6 }}>
+          <div style={{ fontSize: 13, color: colors.warning }}>{t("chatNoKey")}</div>
+          <DialogButton className="dsh-btn" onClick={() => openSettingsAt("model")}
+            style={{ width: "auto", minWidth: 0, height: 30, padding: "0 12px", fontSize: 13, alignSelf: "flex-start", background: colors.button }}>{t("chatNoKeyOpen")}</DialogButton>
+        </div>}
         {!snapshot || snapshot.items.length === 0
           ? <div style={{ color: colors.muted, fontSize: 13 }}>{t("chatEmpty")}</div>
           : shownBlocks.map(block => block.type === "work"
