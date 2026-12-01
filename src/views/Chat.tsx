@@ -341,7 +341,8 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
   const items = snapshot?.items;
   const shownBlocks = useMemo(() => items ? blocks(items) : [], [items]);
   const tools = useMemo(() => new Map((items ?? []).filter((item): item is Tool => item.kind === "tool").map(tool => [tool.id, tool])), [items]);
-  const used = contextUsed(snapshot?.usage);
+  // A chat reports usage only after its first turn; until then it is empty, not unknown.
+  const used = contextUsed(snapshot?.usage) || (snapshot ? "0%" : "");
 
   return <Focusable ref={root} onSecondaryButton={xAction} onSecondaryActionDescription={xLabel}
     onOptionsButton={yAction} onOptionsActionDescription={yLabel}
