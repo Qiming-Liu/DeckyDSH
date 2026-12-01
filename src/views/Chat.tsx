@@ -61,6 +61,9 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
   const [notice, setNotice] = useState<string | null>(null);
   // What was just said, shown until dsh has it in the chat.
   const [sending, setSending] = useState<string | null>(null);
+  // What the player added while a turn was running; sent once the turn finishes.
+  const [queued, setQueued] = useState<{ text: string; files: string[] } | null>(null);
+  const busyRef = useRef(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [draft, setDraft] = useState("");
   const [open, setOpen] = useState<Record<number, boolean>>({});
@@ -204,7 +207,18 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
 
   const send = async (spoken: string) => {
     if (!spoken && !files.length) return;
-    const text = spoken;
+    // dsh takes one turn at a time: words added meanwhile wait, joined into one message.
+    if (busyRef.current) {
+      setQueued(previous => ({
+        text: [previous?.text, spoken].filter(Boolean).join("\n\n"),
+        files: [...new Set([...(previous?.files ?? []), ...files])],
+      }));
+      setFiles([]);
+      return;
+    }
+    await sendNow(spoken, files);
+  };
+  const sendNow = async (text: string, files: string[]) => {
     setError(null);
     // Shown at once; dsh may still be starting or loading the chat.
     setSending(text);
@@ -235,6 +249,13 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
 
   const meta = chats.find(chat => chat.id === current);
   const busy = snapshot?.busy ?? false;
+  busyRef.current = busy;
+  useEffect(() => {
+    if (busy || !queued || sending !== null) return;
+    const next = queued;
+    setQueued(null);
+    void sendNow(next.text, next.files);
+  }, [busy, queued, sending]);
   const preset: Permission = snapshot?.preset ?? settings?.default_permission ?? "workspace-write";
   const full = preset === "danger-full-access";
 
@@ -310,7 +331,7 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
   };
 
   const { voice, heard, recordSince, talk, discard } = useVoice({
-    t, liveText: settings?.live_voice_text ?? true, blocked: busy || sending !== null, send, notify: setNotice,
+    t, liveText: settings?.live_voice_text ?? true, blocked: sending !== null, send, notify: setNotice,
   });
   const pending = snapshot?.items.find((item): item is Extract<ChatItem, { kind: "permission" }> =>
     item.kind === "permission" && item.state === "pending");
@@ -322,14 +343,14 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
     const element = list.current;
     if (element) element.scrollTop += direction * element.clientHeight * 0.85;
   };
-  // Y answers yes, talks, or sends what was said; X answers no, stops a running turn,
-  // drops a recording, or starts a chat. B stays Steam's Back, so a running turn never
+  // Y answers yes, talks (also while a turn runs, to add more), or sends what was said;
+  // X answers no, drops a recording, stops a running turn, or starts a chat. B stays Steam's Back, so a running turn never
   // traps the player in the panel.
   const listening = voice === "recording";
   const yAction = pending ? () => answer(true) : () => { void talk(); };
-  const xAction = pending ? () => answer(false) : busy ? stop : listening ? discard : () => { void startChat(); };
-  const yLabel = pending ? t("chatAllow") : listening ? t("voiceSend") : t("voiceTalk");
-  const xLabel = pending ? t("chatReject") : busy ? t("chatStop") : listening ? t("cancel") : t("padNewChat");
+  const xAction = pending ? () => answer(false) : listening ? discard : busy ? stop : () => { void startChat(); };
+  const yLabel = pending ? t("chatAllow") : listening ? t("voiceSend") : busy ? t("chatAddMore") : t("voiceTalk");
+  const xLabel = pending ? t("chatReject") : listening ? t("cancel") : busy ? t("chatStop") : t("padNewChat");
   // Stable callbacks and memoized blocks let unchanged messages skip re-rendering.
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
@@ -390,6 +411,17 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
           <div style={{ color: colors.accentText, fontSize: 13 }}>{t("chatSending")}</div>
         </>}
         {busy && sending === null && <div style={{ color: colors.accentText, fontSize: 13 }}>{t("chatThinking")}</div>}
+        {queued && <Focusable flow-children="horizontal" style={{ alignSelf: "flex-end", maxWidth: "88%", display: "flex", alignItems: "flex-start", gap: 6 }}>
+          <div style={{ minWidth: 0, display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
+            <div style={{ background: "rgba(26,159,255,.1)", border: "1px dashed rgba(124,196,255,.35)", borderRadius: 10, padding: "6px 10px", whiteSpace: "pre-wrap", overflowWrap: "anywhere", opacity: .8 }}>
+              {queued.text || queued.files.map(basename).join(", ")}
+            </div>
+            <div style={{ color: colors.muted, fontSize: 12 }}>{t("chatQueued")}</div>
+          </div>
+          <RoundButton label={t("chatQueuedCancel")} background={colors.button} color={colors.text} size={26} onClick={() => setQueued(null)}>
+            <path d="M6 6l12 12M18 6 6 18" />
+          </RoundButton>
+        </Focusable>}
         {error && <div style={{ color: colors.danger, fontSize: 13 }}>{error}</div>}
       </Focusable>
     </div>
@@ -409,10 +441,10 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
       {/* Typing is opt-in (Settings > Show text input); voice stays on the row below. */}
       {settings?.show_text_input && !listening && <Focusable flow-children="horizontal" style={{ display: "flex", alignItems: "center", gap: 4 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <TextField {...{ placeholder: t("chatPlaceholder") }} value={draft} disabled={busy} onChange={event => setDraft(event.currentTarget.value)} />
+          <TextField {...{ placeholder: t("chatPlaceholder") }} value={draft} onChange={event => setDraft(event.currentTarget.value)} />
         </div>
         <RoundButton label={t("chatSend")} background={colors.soft} color="#0e141b" size={36}
-          disabled={busy || sending !== null || (!draft.trim() && !files.length)}
+          disabled={sending !== null || (!draft.trim() && !files.length)}
           onClick={() => { const text = draft.trim(); setDraft(""); void send(text); }}>
           <path d="M12 19V5M6 11l6-6 6 6" />
         </RoundButton>
@@ -427,17 +459,9 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
             {full ? ICONS.ban : ICONS.hand}
           </IconButton>
         </div>
-        {busy
-          ? <div role="status" style={{ flex: 1, minWidth: 0, height: 40, boxSizing: "border-box", borderRadius: 20, background: "rgba(255,255,255,.06)", padding: "0 5px 0 12px", display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: colors.muted }}>
-            <span style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{pending ? t("chatWaiting") : t("chatRunning")} · <Elapsed since={busySince} /></span>
-            {!pending && <span style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 3, fontSize: 11, color: colors.soft }}><Glyph letter="X" /> {t("chatStop")}</span>}
-            <RoundButton label={t("chatStop")} background={colors.danger} color={colors.text} size={30} onClick={stop}>
-              <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" />
-            </RoundButton>
-          </div>
-          : listening
+        {listening
             // Recording: a red bar with the live waveform, a round ✕ (X) to drop it, Send (Y).
-            ? <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 6 }}>
+          ? <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 6 }}>
               <LiveWaveform since={recordSince} label={t("voiceRecording")} />
               <RoundButton label={t("cancel")} background={colors.button} color={colors.text} size={36} onClick={discard}>
                 <path d="M6 6l12 12M18 6 6 18" />
@@ -447,6 +471,15 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
                 <Glyph letter="Y" dark size={18} />{t("voiceSend")}
               </DialogButton>
             </div>
+          : busy
+            ? <div role="status" style={{ flex: 1, minWidth: 0, height: 40, boxSizing: "border-box", borderRadius: 20, background: "rgba(255,255,255,.06)", padding: "0 5px 0 12px", display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: colors.muted }}>
+            <span style={{ flex: 1, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{pending ? t("chatWaiting") : t("chatRunning")} · <Elapsed since={busySince} /></span>
+            {!pending && <span style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 3, fontSize: 11, color: colors.soft }}><Glyph letter="Y" /> {t("chatAddMore")}</span>}
+            {!pending && <span style={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 3, fontSize: 11, color: colors.soft }}><Glyph letter="X" /> {t("chatStop")}</span>}
+            <RoundButton label={t("chatStop")} background={colors.danger} color={colors.text} size={30} onClick={stop}>
+              <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" />
+            </RoundButton>
+          </div>
             : <DialogButton className="dsh-pill" disabled={voice === "recognizing" || sending !== null} onClick={() => { void talk(); }}
               style={{ flex: "0 0 auto", width: "auto", minWidth: 0, height: 40, padding: "0 18px", borderRadius: 20, background: colors.soft, color: "#0e141b", fontSize: 14, fontWeight: 700, opacity: voice === "recognizing" || sending !== null ? 0.7 : 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, whiteSpace: "nowrap" }}>
               <Icon size={17}>{ICONS.mic}</Icon>

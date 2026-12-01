@@ -241,6 +241,9 @@ export const en = {
   chatNoKeyOpen: "Add a key in Settings",
   settingSetupOpen: "Open",
   recommended: "Recommended",
+  chatAddMore: "Add more",
+  chatQueued: "Sends when this turn finishes",
+  chatQueuedCancel: "Don't send",
 };
 
 export type Translations = typeof en;
@@ -487,6 +490,9 @@ export const zhCN: Translations = {
   chatNoKeyOpen: "去设置里填 Key",
   settingSetupOpen: "打开",
   recommended: "推荐",
+  chatAddMore: "补充",
+  chatQueued: "这轮完成后发送",
+  chatQueuedCancel: "不发送",
 };
 
 export const zhTW: Translations = {
@@ -731,4 +737,7 @@ export const zhTW: Translations = {
   chatNoKeyOpen: "去設定裡填 Key",
   settingSetupOpen: "開啟",
   recommended: "推薦",
+  chatAddMore: "補充",
+  chatQueued: "這輪完成後傳送",
+  chatQueuedCancel: "不傳送",
 };
