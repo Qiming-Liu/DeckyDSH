@@ -35,7 +35,10 @@ export async function initLanguage(): Promise<void> {
 }
 
 export function translate(locale: Locale, key: keyof Translations, values: Record<string, string> = {}): string {
-  return CATALOGS[locale][key].replace(/\{(\w+)\}/g, (match, name: string) => values[name] ?? match);
+  // Callers build some keys from backend codes (a notice's, an error's). A code with no
+  // text yet answers the key itself, which they test for, instead of breaking the panel.
+  const text = CATALOGS[locale][key] as string | undefined;
+  return text === undefined ? key : text.replace(/\{(\w+)\}/g, (match, name: string) => values[name] ?? match);
 }
 
 /** The language Steam is set to. */
