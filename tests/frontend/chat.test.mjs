@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { basename, blocks, contextUsed, errorText, minutes, shortModel } from "../../src/utils/chat.ts";
+import { basename, blocks, contextUsed, errorText, minutes } from "../../src/utils/chat.ts";
 
 const tool = (id, status = "completed") => ({ kind: "tool", id, title: "run", input: "ls", status, output: "" });
 const thought = text => ({ kind: "thought", id: null, text });
@@ -37,8 +37,6 @@ test("small formatters", () => {
   assert.equal(minutes(0), "0:00");
   assert.equal(minutes(75), "1:15");
   assert.equal(basename("/home/deck/notes.txt"), "notes.txt");
-  assert.equal(shortModel("deepseek-v4-flash"), "v4-flash");
-  assert.equal(shortModel("other-model"), "other-model");
 });
 
 test("a refusal uses its translation, or its detail when none exists", () => {

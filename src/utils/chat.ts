@@ -19,9 +19,6 @@ export function minutes(seconds: number) { return `${Math.floor(seconds / 60)}:$
 
 export function basename(path: string) { return path.split("/").pop() || path; }
 
-/** "deepseek-v4-flash" → "v4-flash": the provider is always DeepSeek here. */
-export function shortModel(name: string) { return name.replace(/^deepseek-/, ""); }
-
 /** How full the model's context is, as "42%"; empty while dsh has not said. */
 export function contextUsed(usage: Extract<ChatSnapshot, { busy: boolean }>["usage"] | undefined) {
   return usage && usage.size > 0 ? `${Math.round(usage.used / usage.size * 100)}%` : "";

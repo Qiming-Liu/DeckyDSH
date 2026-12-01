@@ -5,7 +5,7 @@ import {
   chatAnswer, chatCancel, chatDelete, chatList, chatNew, ChatItem, ChatMeta, chatPrepare, chatRelease, chatSend,
   ChatSnapshot, chatSnapshot, chatUpdate, getSettings, Permission, saveSettings, Settings, testNotice, acknowledgeTestNotice,
 } from "../utils/backend";
-import { basename, blocks, contextUsed, copyText, errorText, shortModel, Tool } from "../utils/chat";
+import { basename, blocks, contextUsed, copyText, errorText, Tool } from "../utils/chat";
 import { setPanelVisible } from "../utils/panel";
 import { PLUGIN_NAME, useT } from "../utils/i18n";
 import { SETTINGS_ROUTE } from "../utils/routes";
@@ -103,8 +103,7 @@ export default function Chat() {
     setSnapshot(next);
   };
 
-  // With no chat to show, a new one opens straight away, so the model is on screen
-  // before the first word.
+  // With no chat to show, a new one opens straight away, ready for the first word.
   const showFirstOrNew = (list: ChatMeta[], except?: string) => {
     const first = list.find(chat => !chat.archived && chat.id !== except);
     if (first) setCurrent(first.id);
@@ -314,8 +313,6 @@ export default function Chat() {
   const shownBlocks = useMemo(() => items ? blocks(items) : [], [items]);
   const tools = useMemo(() => new Map((items ?? []).filter((item): item is Tool => item.kind === "tool").map(tool => [tool.id, tool])), [items]);
   const used = contextUsed(snapshot?.usage);
-  const model = shortModel(snapshot?.model ?? meta?.model ?? "");
-  const modelLine = [used, model].filter(Boolean).join(" · ");
 
   return <Focusable ref={root} onSecondaryButton={xAction} onSecondaryActionDescription={xLabel}
     onOptionsButton={yAction} onOptionsActionDescription={yLabel}
@@ -410,10 +407,9 @@ export default function Chat() {
               {voice === "recognizing" ? t("voiceRecognizing") : sending !== null ? t("chatSending")
                 : <>{t("voiceBefore")}<Glyph letter="X" dark size={18} />{t("voiceAfter")}</>}
             </DialogButton>}
-        {/* The model sits on the button row; the short talk button leaves it room. */}
-        {modelLine && !listening && <div style={{ ...mono, flex: busy ? "0 0 auto" : 1, minWidth: 0, display: "flex", flexDirection: "column", alignItems: "flex-end", fontSize: 11, lineHeight: 1.3, color: colors.dim, whiteSpace: "nowrap" }}>
-          {model && <span>{model}</span>}
-          {used && <span>{used}</span>}
+        {/* Only how full the context is sits on the button row; the model is set in settings. */}
+        {used && !listening && <div style={{ ...mono, flex: busy ? "0 0 auto" : 1, minWidth: 0, display: "flex", justifyContent: "flex-end", fontSize: 11, lineHeight: 1.3, color: colors.dim, whiteSpace: "nowrap" }}>
+          {used}
         </div>}
       </Focusable>
     </div>
