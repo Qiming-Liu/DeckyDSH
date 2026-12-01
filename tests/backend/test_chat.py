@@ -10,6 +10,7 @@ import api_key
 import chat
 import paths
 import plugin_settings
+import providers
 import runtime
 
 MANIFEST = runtime.load_manifest()
@@ -269,6 +270,12 @@ class ChatTest(unittest.TestCase):
         self.assertIn('- id: acp\n  config:\n    provider: openrouter\n    model: "anthropic/claude-sonnet-4.5"\n', patch)
         self.assertIn('- id: agent-default-model\n  config:\n    provider: openrouter\n', patch)
         self.assertNotIn("deepseek-official", patch)
+        providers.store_models("openai", [{"id": "gpt-5", "vision": True}, {"id": "o3-mini", "vision": False}])
+        self.addCleanup(providers.models_file().unlink, missing_ok=True)
+        sees = chat.profile_patch(dict(plugin_settings.DEFAULTS, provider="openai", model="gpt-5"))
+        self.assertIn('          - id: "gpt-5"\n            input: [text, image]\n', sees)
+        blind = chat.profile_patch(dict(plugin_settings.DEFAULTS, provider="openai", model="o3-mini"))
+        self.assertIn('          - id: "o3-mini"\n            input: [text]\n', blind)
         # An unknown provider falls back to DeepSeek rather than starting a broken dsh.
         self.assertIn("provider: deepseek-official", chat.profile_patch(dict(plugin_settings.DEFAULTS, provider="nope", model="x")))
 

@@ -69,6 +69,11 @@ def profile_patch(values: dict) -> str:
     quoted = json.dumps(model)
     lines += ["- id: llm-pi-ai", "  config:", "    providers:", f"      {provider}:",
               f"        apiKeyEnv: {providers.PROVIDERS[provider]['env']}", "        models:", f"          - id: {quoted}"]
+    # Whether screenshots reach the model, from the provider's own listing; without an
+    # answer the installed catalog decides.
+    sees = providers.vision(provider, model)
+    if sees is not None:
+        lines.append("            input: [text, image]" if sees else "            input: [text]")
     for row in ("acp", "agent-default-model"):
         lines += [f"- id: {row}", "  config:", f"    provider: {provider}", f"    model: {quoted}"]
     return "\n".join(lines) + "\n"

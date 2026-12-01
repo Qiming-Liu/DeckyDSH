@@ -60,7 +60,7 @@ def probe(key: str, provider: str = providers.DEEPSEEK, opener=net.open_url) -> 
         return ("invalid" if refused else "network"), []
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError, ValueError):
         return "network", []
-    if not isinstance(data, dict) or not isinstance(data.get("models" if provider == "google" else "data"), list):
+    if not isinstance(data, dict) or not isinstance(data.get("models" if provider in ("google", "xai") else "data"), list):
         return "network", []
     return "ok", providers.chat_models(provider, data)
 

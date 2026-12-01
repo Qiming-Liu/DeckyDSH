@@ -1,4 +1,4 @@
-import { Dropdown, Focusable, ModalRoot, Navigation, showModal, SidebarNavigation, Toggle } from "@decky/ui";
+import { Focusable, ModalRoot, Navigation, showModal, SidebarNavigation, Toggle } from "@decky/ui";
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { AUTHOR_AVATAR } from "../data/avatar";
 import { defaultModel, DEEPSEEK, getSettings, getStatus, listProviders, Permission, ProviderInfo, RuntimeStatus, saveSettings, Settings } from "../utils/backend";
@@ -7,8 +7,8 @@ import { readmeUrl } from "../utils/readme";
 import { openSetupForProvider, openSetupFromStart, SETUP_ROUTE } from "../utils/routes";
 import { colors, FOCUS_CSS, FOOTER, mono, PAGE_CSS, STATUS_BAR } from "../utils/theme";
 import {
-  BanIcon, BellIcon, BilibiliIcon, ChevronRightIcon, ChipIcon, ClockIcon, FolderIcon, GithubIcon, HandIcon, InfoIcon, KeyIcon,
-  PluginMark, PuzzleIcon, RestartIcon, ShieldIcon, SlidersIcon, WaveIcon,
+  BanIcon, BellIcon, BilibiliIcon, CheckIcon, ChevronRightIcon, ChipIcon, ClockIcon, FolderIcon, GithubIcon, HandIcon, InfoIcon, KeyboardIcon, KeyIcon,
+  EyeIcon, PluginMark, PuzzleIcon, RestartIcon, ShieldIcon, SlidersIcon, WaveIcon,
 } from "./icons";
 import { CREAMDECK_LOGO, GCM_LOGO } from "../data/recommended";
 import LogPanel from "./LogPanel";
@@ -92,6 +92,9 @@ function General({ t, settings, onChange }: { t: T; settings: Settings; onChange
   return <div style={{ padding: "0 8px 16px 0" }}>
     <SectionTitle first>{t("sectionInput")}</SectionTitle>
     <RowGroup>
+      <Row icon={<KeyboardIcon />} title={t("settingTextInput")} description={t("settingTextInputDesc")}>
+        <Toggle value={settings.show_text_input} onChange={value => onChange({ show_text_input: value })} />
+      </Row>
       <Row icon={<WaveIcon />} title={t("settingLiveVoice")} description={t("settingLiveVoiceDesc")}>
         <Toggle value={settings.live_voice_text} onChange={value => onChange({ live_voice_text: value })} />
       </Row>
@@ -128,8 +131,9 @@ function ModelPage({ t, settings, onChange }: { t: T; settings: Settings; onChan
   useEffect(() => { void listProviders().then(setProviders); }, []);
   const current = providers.find(entry => entry.id === settings.provider);
   const label = (model: string) => settings.provider === DEEPSEEK ? t(model === "deepseek-flash" ? "modelFlash" : "modelPro") : model;
-  const models = (current?.models ?? []).map(model => ({ data: model, label: label(model) }));
-  if (current && !current.models.includes(settings.model)) models.unshift({ data: settings.model, label: label(settings.model) });
+  // Models that can't look at screenshots stay out of the list unless asked for; the one in use always shows.
+  const models = (current?.models ?? []).filter(model => model.vision || settings.show_no_vision || model.id === settings.model);
+  if (current && !current.models.some(model => model.id === settings.model)) models.unshift({ id: settings.model, vision: true });
   const use = async (provider: string) => {
     const model = await defaultModel(provider);
     if (model) onChange({ provider, model });
@@ -139,10 +143,16 @@ function ModelPage({ t, settings, onChange }: { t: T; settings: Settings; onChan
     <SectionTitle first>{t("sectionModel")}</SectionTitle>
     <RowGroup>
       <Row icon={<ChipIcon />} title={t("settingModel")} description={t("settingModelDesc", { provider: current?.name ?? "" })} />
-      <div style={{ padding: "0 16px 12px" }}>
-        <Dropdown rgOptions={models} selectedOption={settings.model} menuLabel={t("settingModel")}
-          onChange={choice => onChange({ model: String(choice.data) })} />
-      </div>
+      {/* A plain list rather than a dropdown, so picking a model opens no menu over the page. */}
+      {models.map(model => {
+        const selected = model.id === settings.model;
+        return <Row key={model.id} title={label(model.id)} description={model.vision ? undefined : t("modelNoVision")}
+          icon={<span style={{ display: "inline-flex", width: 20, color: colors.accentText }}>{selected && <CheckIcon size={20} />}</span>}
+          onActivate={() => { if (!selected) onChange({ model: model.id }); }} />;
+      })}
+      <Row icon={<EyeIcon />} title={t("settingNoVision")} description={t("settingNoVisionDesc")}>
+        <Toggle value={settings.show_no_vision} onChange={value => onChange({ show_no_vision: value })} />
+      </Row>
     </RowGroup>
 
     <SectionTitle>{t("sectionProvider")}</SectionTitle>

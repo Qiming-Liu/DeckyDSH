@@ -40,8 +40,9 @@ PROVIDERS: dict[str, dict] = {
                       "models_url": "https://api.moonshot.cn/v1/models", "console": "platform.moonshot.cn"},
     "moonshotai": {"name": "Kimi (moonshot.ai)", "env": "MOONSHOT_API_KEY", "auth": "bearer",
                    "models_url": "https://api.moonshot.ai/v1/models", "console": "platform.moonshot.ai"},
+    # Its language-models listing says which models take images; /v1/models does not.
     "xai": {"name": "xAI Grok", "env": "XAI_API_KEY", "auth": "bearer",
-            "models_url": "https://api.x.ai/v1/models", "console": "console.x.ai"},
+            "models_url": "https://api.x.ai/v1/language-models", "console": "console.x.ai"},
     "mistral": {"name": "Mistral", "env": "MISTRAL_API_KEY", "auth": "bearer",
                 "models_url": "https://api.mistral.ai/v1/models", "console": "console.mistral.ai"},
 }
@@ -61,44 +62,89 @@ def valid_model_id(model: object) -> bool:
     return isinstance(model, str) and bool(_MODEL_ID.match(model))
 
 
-def chat_models(provider: str, listing: object) -> list[str]:
-    """The chat model ids in a provider's model listing, sorted, newest-looking first."""
+# Whether a model can look at images, for listings that do not say. Claude 3 and later and
+# every Gemini read images; OpenAI's do from GPT-4o and o1 on, except the small reasoning ones.
+_OPENAI_VISION = re.compile(r"^(chatgpt-4o|gpt-4o|gpt-4\.1|gpt-4\.5|gpt-4-turbo|gpt-5|o1(?!-mini)|o3(?!-mini)|o4)")
+_KIMI_VISION = re.compile(r"vision|kimi-k2\.5|kimi-k3|kimi-latest|thinking-preview")
+
+
+def _vision(provider: str, model: str, entry: dict) -> bool:
+    """Whether `model` reads images: the listing's own field where it has one, else its name."""
+    if provider == "openrouter":
+        return "image" in ((entry.get("architecture") or {}).get("input_modalities") or [])
+    if provider == "xai":
+        return "image" in (entry.get("input_modalities") or [])
+    if provider == "mistral":
+        return bool((entry.get("capabilities") or {}).get("vision"))
+    if provider.startswith("moonshotai"):
+        if isinstance(entry.get("supports_image_in"), bool):
+            return entry["supports_image_in"]
+        return bool(_KIMI_VISION.search(model))
+    if provider == "anthropic":
+        return not model.startswith(("claude-2", "claude-instant"))
+    if provider == "google":
+        return True
+    if provider == "openai":
+        return bool(_OPENAI_VISION.match(model))
+    if provider == DEEPSEEK:
+        return model == "deepseek-flash"
+    return False
+
+
+def chat_models(provider: str, listing: object) -> list[dict]:
+    """The chat models in a provider's model listing as {id, vision}, newest-looking first."""
     if not isinstance(listing, dict):
         return []
-    ids: list[str] = []
-    if provider == "google":
-        for entry in listing.get("models") or []:
-            if not isinstance(entry, dict):
-                continue
+    found: dict[str, dict] = {}
+    for entry in listing.get("models" if provider in ("google", "xai") else "data") or []:
+        if not isinstance(entry, dict):
+            continue
+        if provider == "google":
             if "generateContent" not in (entry.get("supportedGenerationMethods") or []):
                 continue
-            name = str(entry.get("name", "")).removeprefix("models/")
-            if name.startswith("gemini"):
-                ids.append(name)
-    else:
-        for entry in listing.get("data") or []:
-            if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-                ids.append(entry["id"])
-    ids = [model for model in dict.fromkeys(ids) if valid_model_id(model) and not _NOT_CHAT.search(model)]
-    return sorted(ids, key=lambda model: (model.lower()), reverse=True)[:_MAX_MODELS]
+            model = str(entry.get("name", "")).removeprefix("models/")
+            if not model.startswith("gemini"):
+                continue
+        else:
+            model = entry.get("id")
+        if valid_model_id(model) and not _NOT_CHAT.search(model) and model not in found:
+            found[model] = {"id": model, "vision": _vision(provider, model, entry)}
+    return [found[model] for model in sorted(found, key=str.lower, reverse=True)][:_MAX_MODELS]
 
 
-def load_models() -> dict[str, list[str]]:
-    """Each keyed provider's model ids, from its last key check. DeepSeek's are fixed."""
+def _record(provider: str, model: object) -> dict | None:
+    """A stored model; a bare id (from 1.0.4's first test builds) gets its vision from the name."""
+    if isinstance(model, str):
+        model = {"id": model, "vision": _vision(provider, model, {})}
+    if isinstance(model, dict) and valid_model_id(model.get("id")):
+        return {"id": model["id"], "vision": bool(model.get("vision"))}
+    return None
+
+
+def load_models() -> dict[str, list[dict]]:
+    """Each keyed provider's models as {id, vision}, from its last key check. DeepSeek's are fixed."""
     try:
         stored = json.loads(models_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         stored = {}
-    result: dict[str, list[str]] = {}
+    result: dict[str, list[dict]] = {}
     if isinstance(stored, dict):
         for provider, models in stored.items():
             if provider in PROVIDERS and provider != DEEPSEEK and isinstance(models, list):
-                result[provider] = [m for m in models if valid_model_id(m)]
-    result[DEEPSEEK] = list(DEEPSEEK_MODELS)
+                result[provider] = [r for r in (_record(provider, m) for m in models) if r]
+    result[DEEPSEEK] = [{"id": model, "vision": _vision(DEEPSEEK, model, {})} for model in DEEPSEEK_MODELS]
     return result
 
 
-def store_models(provider: str, models: list[str]) -> None:
+def vision(provider: str, model: str) -> bool | None:
+    """Whether a saved model reads images; None when it is not in the saved list."""
+    for record in load_models().get(provider, []):
+        if record["id"] == model:
+            return record["vision"]
+    return None
+
+
+def store_models(provider: str, models: list[dict]) -> None:
     if provider == DEEPSEEK:
         return
     current = {k: v for k, v in load_models().items() if k != DEEPSEEK}
@@ -110,23 +156,27 @@ def store_models(provider: str, models: list[str]) -> None:
     os.replace(temp, target)
 
 
-def default_model(provider: str, models: list[str]) -> str | None:
-    """What a provider starts on when its key is added: a capable everyday model if listed."""
+def default_model(provider: str, models: list[dict]) -> str | None:
+    """What a provider starts on when picked: a capable everyday model that reads screenshots."""
     if provider == DEEPSEEK:
         return DEEPSEEK_MODELS[0]
     preferred = {
         "openai": ("gpt-5", "gpt-4.1", "gpt-4o"),
         "anthropic": ("claude-sonnet", "claude-opus"),
         "google": ("gemini-3-flash", "gemini-2.5-flash", "gemini-flash-latest", "gemini"),
-        "openrouter": ("deepseek/", "anthropic/claude-sonnet", "openai/gpt-5"),
+        "openrouter": ("google/gemini-2.5-flash", "anthropic/claude-sonnet", "openai/gpt-5"),
         "moonshotai": ("kimi-k", "kimi-latest"),
         "moonshotai-cn": ("kimi-k", "kimi-latest"),
         "xai": ("grok-4", "grok"),
         "mistral": ("mistral-medium", "mistral-large"),
     }.get(provider, ())
-    for prefix in preferred:
-        # Dated snapshots sort after their alias; prefer the shortest match (the alias).
-        matches = sorted((m for m in models if m.startswith(prefix)), key=lambda m: (len(m), m))
-        if matches:
-            return matches[0]
-    return models[0] if models else None
+    # Screenshots are how the agent sees the game, so a model that reads them comes first.
+    for pool in ([m["id"] for m in models if m["vision"]], [m["id"] for m in models]):
+        for prefix in preferred:
+            # Dated snapshots sort after their alias; prefer the shortest match (the alias).
+            matches = sorted((m for m in pool if m.startswith(prefix)), key=lambda m: (len(m), m))
+            if matches:
+                return matches[0]
+        if pool:
+            return pool[0]
+    return None

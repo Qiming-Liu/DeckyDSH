@@ -1,4 +1,4 @@
-import { DialogButton, DropdownItem, Focusable, Navigation, TextField, ToggleField } from "@decky/ui";
+import { DialogButton, Focusable, Navigation, TextField, ToggleField } from "@decky/ui";
 import { CSSProperties, ReactNode, useEffect, useRef, useState } from "react";
 import {
   addApiKey, cancelInstall, DEEPSEEK, getInstallState, getSettings, getStatus, InstallState, KeyCheck, listProviders, Permission,
@@ -315,9 +315,16 @@ function KeyStep({ t, onNext }: { t: T; onNext: () => void }) {
       <Button onClick={onNext}>{t("keyLater")}</Button>
     </Header>
     <p style={lead}>{t("keyBody")}</p>
-    <div style={{ maxWidth: 900 }}>
-      <DropdownItem label={t("keyProvider")} rgOptions={list.map(entry => ({ data: entry.id, label: entry.name }))}
-        selectedOption={provider} onChange={option => { setProvider(option.data); setResult(null); }} />
+    {/* Buttons, not a dropdown: picking a provider opens no menu over the page. */}
+    <div style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 6 }}>
+      <div style={{ margin: "4px 0 0 4px", fontSize: 14, color: colors.muted }}>{t("keyProvider")}</div>
+      <Focusable flow-children="horizontal" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+        {list.map(entry => <DialogButton key={entry.id} className="dsh-btn" onClick={() => { setProvider(entry.id); setResult(null); }}
+          style={{ width: "auto", minWidth: 0, height: 36, padding: "0 14px", fontSize: 14,
+            background: entry.id === provider ? colors.soft : colors.button, color: entry.id === provider ? "#0e141b" : colors.text }}>
+          {entry.name}
+        </DialogButton>)}
+      </Focusable>
     </div>
     <PhoneHandoff t={t} provider={provider} onSaved={onNext} />
     <div className="dsh-key-field" style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 6 }}>

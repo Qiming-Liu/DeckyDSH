@@ -145,11 +145,11 @@ class Plugin:
                  "has_key": provider in keyed, "models": models.get(provider, []) if provider in keyed else []}
                 for provider, spec in providers.PROVIDERS.items()]
 
-    # The phone hand-off for the key step: start shows a QR code, the step polls state.
     async def default_model(self, provider: str) -> str | None:
         models = await asyncio.to_thread(providers.load_models)
         return providers.default_model(provider, models.get(provider, []))
 
+    # The phone hand-off for the key step: start shows a QR code, the step polls state.
     async def key_handoff_start(self, language: str = "en", provider: str = providers.DEEPSEEK) -> dict:
         return await asyncio.to_thread(KEY_HANDOFF.start, language, provider)
 

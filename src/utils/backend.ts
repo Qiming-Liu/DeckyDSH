@@ -47,6 +47,10 @@ export interface Settings {
   model: string;
   /** Show a toast when a reply is done while the panel is closed. */
   notify_on_reply: boolean;
+  /** Show a text box under the chat for typing with the on-screen keyboard. */
+  show_text_input: boolean;
+  /** List models that cannot look at screenshots in Settings > Model. */
+  show_no_vision: boolean;
 }
 
 /** Mirrors main.Plugin.list_providers(): a provider a key can be added for. */
@@ -57,7 +61,7 @@ export interface ProviderInfo {
   console: string;
   has_key: boolean;
   /** Chat models from the last key check; empty without a key. */
-  models: string[];
+  models: { id: string; vision: boolean }[];
 }
 export const DEEPSEEK = "deepseek";
 export const listProviders = callable<[], ProviderInfo[]>("list_providers");

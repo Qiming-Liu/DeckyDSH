@@ -1,5 +1,5 @@
 import { FileSelectionType, openFilePicker, toaster } from "@decky/api";
-import { DialogButton, Focusable, GamepadButton, Navigation, quickAccessMenuClasses } from "@decky/ui";
+import { DialogButton, Focusable, GamepadButton, Navigation, quickAccessMenuClasses, TextField } from "@decky/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   chatAnswer, chatCancel, chatDelete, chatList, chatNew, ChatItem, ChatMeta, chatPrepare, chatRelease, chatSend,
@@ -51,6 +51,7 @@ export default function Chat() {
   // What was just said, shown until dsh has it in the chat.
   const [sending, setSending] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [draft, setDraft] = useState("");
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const [busySince, setBusySince] = useState<number | null>(null);
   const [menu, setMenu] = useState<"session" | "history" | "permission" | "add" | null>(null);
@@ -370,6 +371,17 @@ export default function Chat() {
         {files.map(path => <DialogButton key={path} className="dsh-btn" aria-label={t("removeFile", { name: basename(path) })}
           onClick={() => setFiles(previous => previous.filter(entry => entry !== path))}
           style={{ width: "auto", minWidth: 0, height: 24, padding: "0 8px", fontSize: 12, background: colors.button }}>{basename(path)} ✕</DialogButton>)}
+      </Focusable>}
+      {/* Typing is opt-in (Settings > Show text input); voice stays on the row below. */}
+      {settings?.show_text_input && !listening && <Focusable flow-children="horizontal" style={{ display: "flex", alignItems: "center", gap: 4 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <TextField {...{ placeholder: t("chatPlaceholder") }} value={draft} disabled={busy} onChange={event => setDraft(event.currentTarget.value)} />
+        </div>
+        <RoundButton label={t("chatSend")} background={colors.soft} color="#0e141b" size={36}
+          disabled={busy || sending !== null || (!draft.trim() && !files.length)}
+          onClick={() => { const text = draft.trim(); setDraft(""); void send(text); }}>
+          <path d="M12 19V5M6 11l6-6 6 6" />
+        </RoundButton>
       </Focusable>}
       {voice !== "idle" && heard && <div aria-live="polite" style={{ border: "1px dashed rgba(255,255,255,.18)", borderRadius: 4, padding: "4px 8px", fontSize: 13, lineHeight: 1.45, maxHeight: 80, overflowY: "auto", color: colors.muted, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{heard}</div>}
       <Focusable flow-children="horizontal" style={{ display: "flex", alignItems: "center", gap: 4 }}>

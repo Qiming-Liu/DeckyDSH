@@ -168,13 +168,31 @@ class ApiKeyTest(unittest.TestCase):
                     {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]}]}).encode())
             return Response(json.dumps({"data": [{"id": "claude-sonnet-4-5"}, {"id": "gpt-5"}, {"id": "text-embedding-3-small"}]}).encode())
 
-        self.assertEqual(api_key.probe("k1", "anthropic", answer), ("ok", ["gpt-5", "claude-sonnet-4-5"]))
+        self.assertEqual(api_key.probe("k1", "anthropic", answer),
+                         ("ok", [{"id": "gpt-5", "vision": True}, {"id": "claude-sonnet-4-5", "vision": True}]))
         self.assertEqual(seen[-1][1]["X-api-key"], "k1")
-        self.assertEqual(api_key.probe("k2", "google", answer), ("ok", ["gemini-2.5-flash"]))
+        self.assertEqual(api_key.probe("k2", "google", answer), ("ok", [{"id": "gemini-2.5-flash", "vision": True}]))
         self.assertEqual(seen[-1][1]["X-goog-api-key"], "k2")
         api_key.probe("k3", "openrouter", answer)
         self.assertTrue(seen[-2][0].endswith("/api/v1/key"))
         self.assertEqual(seen[-1][1]["Authorization"], "Bearer k3")
+
+    def test_listings_say_which_models_see_screenshots(self):
+        router = {"data": [{"id": "deepseek/deepseek-v4", "architecture": {"input_modalities": ["text"]}},
+                           {"id": "google/gemini-2.5-flash", "architecture": {"input_modalities": ["text", "image"]}}]}
+        self.assertEqual(providers.chat_models("openrouter", router),
+                         [{"id": "google/gemini-2.5-flash", "vision": True}, {"id": "deepseek/deepseek-v4", "vision": False}])
+        grok = {"models": [{"id": "grok-4", "input_modalities": ["text", "image"]}, {"id": "grok-3-mini", "input_modalities": ["text"]}]}
+        self.assertEqual([m["vision"] for m in providers.chat_models("xai", grok)], [True, False])
+        mistral = {"data": [{"id": "mistral-medium-latest", "capabilities": {"vision": True}}, {"id": "codestral-latest", "capabilities": {}}]}
+        self.assertEqual([m["vision"] for m in providers.chat_models("mistral", mistral)], [True, False])
+        openai = {"data": [{"id": "gpt-5"}, {"id": "o3-mini"}, {"id": "gpt-3.5-turbo"}]}
+        self.assertEqual([(m["id"], m["vision"]) for m in providers.chat_models("openai", openai)],
+                         [("o3-mini", False), ("gpt-5", True), ("gpt-3.5-turbo", False)])
+        # A provider starts on a model that reads screenshots when it has one.
+        self.assertEqual(providers.default_model("openrouter", providers.chat_models("openrouter", router)), "google/gemini-2.5-flash")
+        self.assertEqual(providers.default_model("xai", [{"id": "grok-4", "vision": False}, {"id": "grok-2-vision", "vision": True}]),
+                         "grok-2-vision")
 
     def test_using_a_new_providers_key_switches_new_chats_to_it(self):
         settings_file = paths.SETTINGS_FILE
@@ -185,8 +203,8 @@ class ApiKeyTest(unittest.TestCase):
         self.assertEqual(result, "ok")
         values = settings.load()
         self.assertEqual((values["provider"], values["model"]), ("openai", "gpt-5"))
-        self.assertEqual(providers.load_models()["openai"], ["gpt-5-2025-08-07", "gpt-5", "gpt-4o"])
-        empty = api_key.use("sk-x", "xai", lambda r, timeout: Response(json.dumps({"data": []}).encode()))
+        self.assertEqual([m["id"] for m in providers.load_models()["openai"]], ["gpt-5-2025-08-07", "gpt-5", "gpt-4o"])
+        empty = api_key.use("sk-x", "xai", lambda r, timeout: Response(json.dumps({"models": []}).encode()))
         self.assertEqual(empty, "no_models")
         self.assertFalse(api_key.has_key("xai"))
 
