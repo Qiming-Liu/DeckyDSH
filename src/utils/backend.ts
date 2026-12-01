@@ -78,6 +78,8 @@ export interface SkillInfo {
 }
 export const skillsList = callable<[], SkillInfo[]>("skills_list");
 export const skillsSetEnabled = callable<[id: string, source: string, enabled: boolean], SkillInfo[]>("skills_set_enabled");
+/** The screen as a PNG in the workspace; resolves to its path. */
+export const takeScreenshot = callable<[], ChatResult<string>>("take_screenshot");
 export const skillsDelete = callable<[id: string], SkillInfo[]>("skills_delete");
 
 export const getStatus = callable<[], RuntimeStatus>("get_status");

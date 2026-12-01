@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import signal
+import subprocess
 import sys
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "py_modules"))
@@ -144,6 +145,16 @@ class Plugin:
         return [{"id": provider, "name": spec["name"], "console": spec["console"],
                  "has_key": provider in keyed, "models": models.get(provider, []) if provider in keyed else []}
                 for provider, spec in providers.PROVIDERS.items()]
+
+    async def take_screenshot(self) -> dict:
+        """The screen for the chat's + menu, as {ok, value: path} or {ok: False, error}."""
+        workspace = plugin_settings.load()["workspace"]
+        try:
+            path = await asyncio.to_thread(agent_context.take_screenshot, workspace)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            decky.logger.warning("screenshot failed: %s", error)
+            return {"ok": False, "error": "screenshot_failed", "detail": str(error)}
+        return {"ok": True, "value": path}
 
     async def default_model(self, provider: str) -> str | None:
         models = await asyncio.to_thread(providers.load_models)

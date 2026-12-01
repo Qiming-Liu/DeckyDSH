@@ -1,9 +1,10 @@
 import { FileSelectionType, openFilePicker, toaster } from "@decky/api";
-import { DialogButton, Focusable, GamepadButton, Navigation, quickAccessMenuClasses, TextField } from "@decky/ui";
+import { DialogButton, Focusable, GamepadButton, Navigation, QuickAccessTab, quickAccessMenuClasses, TextField } from "@decky/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   chatAnswer, chatCancel, chatDelete, chatList, chatNew, ChatItem, ChatMeta, chatPrepare, chatRelease, chatSend,
-  ChatSnapshot, chatSnapshot, chatUpdate, getSettings, Permission, saveSettings, Settings, testNotice, acknowledgeTestNotice,
+  ChatSnapshot, chatSnapshot, chatUpdate, getSettings, Permission, saveSettings, Settings, SkillInfo, skillsList, takeScreenshot,
+  testNotice, acknowledgeTestNotice,
 } from "../utils/backend";
 import { basename, blocks, contextUsed, copyText, errorText, Tool } from "../utils/chat";
 import { setPanelVisible } from "../utils/panel";
@@ -38,13 +39,26 @@ const CSS = `
 // chat title sits right there, so the shadow goes while the chat is open.
 const TITLE_CSS = quickAccessMenuClasses?.Title ? `.${quickAccessMenuClasses.Title} { box-shadow: none !important; }` : "";
 
+// Taking a screenshot waits this long for the Quick Access menu to slide away.
+const SHOT_DELAY_MS = 700;
+// What the next message carries, kept while the panel is closed for a screenshot.
+const kept: { files: string[]; skill: string | null } = { files: [], skill: null };
+
 /** The Quick Access chat, laid out like the design: fixed header and composer, scrolling messages. */
 export default function Chat() {
   const t = useT();
   const [chats, setChats] = useState<ChatMeta[]>([]);
   const [current, setCurrent] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<Full | null>(null);
-  const [files, setFiles] = useState<string[]>([]);
+  // Kept outside the component too: taking a screenshot closes the Quick Access menu.
+  const [files, setFilesState] = useState<string[]>(() => kept.files);
+  const setFiles = (next: string[] | ((previous: string[]) => string[])) => setFilesState(previous => {
+    kept.files = typeof next === "function" ? next(previous) : next;
+    return kept.files;
+  });
+  const [skill, setSkillState] = useState<string | null>(() => kept.skill);
+  const setSkill = (next: string | null) => { kept.skill = next; setSkillState(next); };
+  const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
   // Voice problems ("didn't catch that") show briefly above the talk button, not in the chat.
   const [notice, setNotice] = useState<string | null>(null);
@@ -54,7 +68,8 @@ export default function Chat() {
   const [draft, setDraft] = useState("");
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const [busySince, setBusySince] = useState<number | null>(null);
-  const [menu, setMenu] = useState<"session" | "history" | "permission" | "add" | null>(null);
+  const [menu, setMenu] = useState<"session" | "history" | "permission" | "add" | "skill" | null>(null);
+  const composer = useRef<HTMLDivElement>(null);
   const [dialog, setDialog] = useState<PanelDialogSpec | null>(null);
   const ask = (title: string, body: string, danger = false) => new Promise<boolean>(resolve => {
     setDialog({ title, body, danger, onClose: ok => { setDialog(null); resolve(ok); } });
@@ -190,8 +205,10 @@ export default function Chat() {
     return result.value.id;
   };
 
-  const send = async (text: string) => {
-    if (!text && !files.length) return;
+  const send = async (spoken: string) => {
+    if (!spoken && !files.length && !skill) return;
+    // A skill picked from the + menu travels as a plain request ahead of the message.
+    const text = skill ? [`Use the "${skill}" skill.`, spoken].filter(Boolean).join("\n\n") : spoken;
     setError(null);
     // Shown at once; dsh may still be starting or loading the chat.
     setSending(text);
@@ -200,6 +217,7 @@ export default function Chat() {
     const result = await chatSend(id, text, files);
     if (!result.ok) { setSending(null); setError(errorText(t, result)); return; }
     setFiles([]);
+    setSkill(null);
     await refresh(id, true);
     setSending(null);
     void loadList();
@@ -275,11 +293,31 @@ export default function Chat() {
         if (picked?.realpath) setFiles(previous => [...new Set([...previous, picked.realpath])]);
       }).catch(() => undefined);
     } },
-    { label: t("addScreenshot"), icon: ICONS.camera, disabled: true },
+    { label: t("addScreenshot"), icon: ICONS.camera, onSelect: () => { void screenshot(); } },
     "-",
-    { label: t("addSkill"), icon: ICONS.book, disabled: true },
-    { label: t("addConnector"), icon: ICONS.plug, disabled: true },
+    { label: t("addSkill"), icon: ICONS.book, onSelect: () => {
+      void skillsList().then(list => { setSkills(list.filter(entry => entry.enabled)); setMenu("skill"); });
+    } },
   ];
+  const skillItems = (): MenuEntry[] => skills.length
+    ? skills.map(entry => ({ label: entry.name, desc: entry.description, selected: entry.id === skill, onSelect: () => setSkill(entry.id) }))
+    : [{ label: t("addSkillNone"), disabled: true }];
+
+  // The panel closes so the game is in the picture, then opens again with the shot attached.
+  const screenshot = async () => {
+    Navigation.CloseSideMenus();
+    await new Promise(resolve => setTimeout(resolve, SHOT_DELAY_MS));
+    const result = await takeScreenshot();
+    if (result.ok) setFiles(previous => [...new Set([...previous, result.value])]);
+    Navigation.OpenQuickAccessMenu(QuickAccessTab.Decky);
+    if (!result.ok) setNotice(t("addScreenshotFailed"));
+  };
+  // Menus from the button row open right above it, however tall the composer is.
+  const menuBottom = () => {
+    const box = root.current?.getBoundingClientRect();
+    const top = composer.current?.getBoundingClientRect().top;
+    return box && top !== undefined ? box.bottom - top + 4 : 84;
+  };
 
   const { voice, heard, recordSince, talk, discard } = useVoice({
     t, liveText: settings?.live_voice_text ?? true, blocked: busy || sending !== null, send, notify: setNotice,
@@ -360,14 +398,16 @@ export default function Chat() {
       </Focusable>
     </div>
 
-    <div className="dsh-composer" style={{ position: "relative", flexShrink: 0, display: "flex", flexDirection: "column", gap: 4 }}>
+    <div ref={composer} className="dsh-composer" style={{ position: "relative", flexShrink: 0, display: "flex", flexDirection: "column", gap: 4 }}>
       {notice && <div role="alert" style={{ position: "absolute", left: 0, right: 0, bottom: 48, zIndex: 5, display: "flex", justifyContent: "center", pointerEvents: "none" }}>
         <div style={{ position: "relative", maxWidth: "90%", background: "#3d4450", color: colors.text, fontSize: 13, lineHeight: 1.4, padding: "6px 12px", borderRadius: 6, boxShadow: "0 6px 18px rgba(0,0,0,.5)", textAlign: "center", overflowWrap: "anywhere" }}>
           {notice}
           <span style={{ position: "absolute", left: "50%", bottom: -5, width: 10, height: 10, background: "#3d4450", transform: "translateX(-50%) rotate(45deg)" }} />
         </div>
       </div>}
-      {files.length > 0 && <Focusable flow-children="horizontal" style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+      {(files.length > 0 || skill) && <Focusable flow-children="horizontal" style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+        {skill && <DialogButton className="dsh-btn" aria-label={t("removeSkill", { name: skill })} onClick={() => setSkill(null)}
+          style={{ width: "auto", minWidth: 0, height: 24, padding: "0 8px", fontSize: 12, background: colors.button }}>{t("addSkill")}: {skill} ✕</DialogButton>}
         {files.map(path => <DialogButton key={path} className="dsh-btn" aria-label={t("removeFile", { name: basename(path) })}
           onClick={() => setFiles(previous => previous.filter(entry => entry !== path))}
           style={{ width: "auto", minWidth: 0, height: 24, padding: "0 8px", fontSize: 12, background: colors.button }}>{basename(path)} ✕</DialogButton>)}
@@ -425,8 +465,8 @@ export default function Chat() {
         </div>}
       </Focusable>
     </div>
-    {menu && <Popover entries={menu === "session" ? sessionItems() : menu === "history" ? historyItems() : menu === "permission" ? permissionItems() : addItems()}
-      position={menu === "session" || menu === "history" ? { top: 36 } : { bottom: 84 }} onClose={close} />}
+    {menu && <Popover entries={menu === "session" ? sessionItems() : menu === "history" ? historyItems() : menu === "permission" ? permissionItems() : menu === "skill" ? skillItems() : addItems()}
+      position={menu === "session" || menu === "history" ? { top: 36 } : { bottom: menuBottom() }} onClose={close} />}
     {dialog && <PanelDialog t={t} spec={dialog} />}
   </Focusable>;
 }

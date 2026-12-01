@@ -11,6 +11,7 @@ are on, and the player's own skills that are off wait in `$DSH_HOME/skills-disab
 """
 from __future__ import annotations
 
+import json
 import os
 import platform
 import re
@@ -259,3 +260,22 @@ def environment(workspace: str) -> dict:
             "DSH_SCREENSHOT_DIR": str(Path(workspace) / "screenshots"),
             "DSH_SAVE_BACKUP_DIR": str(Path(workspace) / "save-backups"),
             "DSH_ACTIVITY_DIR": str(paths.ACTIVITY_DIR)}
+
+
+SCREENSHOT_SCRIPT = SKILLS_DIR / "player-context" / "scripts" / "context.py"
+
+
+def take_screenshot(workspace: str, run=None) -> str:
+    """The screen as a PNG in the workspace's screenshots folder, taken the way the agent's
+    player-context skill takes it; returns its path. Raises RuntimeError when no method worked."""
+    import installer
+    import subprocess
+    python = shutil.which("python3") or "python3"
+    env = installer.dsh_environment()
+    env.update(environment(workspace))
+    result = (run or subprocess.run)([python, str(SCREENSHOT_SCRIPT), "screenshot"], env=env,
+                                     capture_output=True, text=True, timeout=30)
+    try:
+        return json.loads(result.stdout)["path"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise RuntimeError((result.stderr or result.stdout).strip()[-300:] or "no screenshot") from error

@@ -310,3 +310,24 @@ class SkillManagementTest(unittest.TestCase):
         for bad in ("../skills", "steam"):
             with self.assertRaises(ValueError):
                 agent_context.delete_user_skill(bad)
+
+
+class ChatScreenshotTest(unittest.TestCase):
+    def test_the_plus_menu_screenshot_runs_the_skill_script_and_returns_its_path(self):
+        import agent_context
+        calls = []
+
+        def run(argv, env, **kwargs):
+            calls.append((argv, env))
+            return mock.Mock(stdout=json.dumps({"path": "/home/deck/DeckyDSH/screenshots/screen-1.png"}), stderr="")
+
+        self.assertEqual(agent_context.take_screenshot("/home/deck/DeckyDSH", run), "/home/deck/DeckyDSH/screenshots/screen-1.png")
+        argv, env = calls[0]
+        self.assertEqual(argv[1:], [str(agent_context.SCREENSHOT_SCRIPT), "screenshot"])
+        self.assertEqual(env["DSH_SCREENSHOT_DIR"], str(Path("/home/deck/DeckyDSH") / "screenshots"))
+
+        def fail(argv, env, **kwargs):
+            return mock.Mock(stdout="", stderr="error: no screenshot method worked")
+
+        with self.assertRaisesRegex(RuntimeError, "no screenshot method"):
+            agent_context.take_screenshot("/home/deck/DeckyDSH", fail)
