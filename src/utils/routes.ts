@@ -33,18 +33,12 @@ export function takeSetupProvider() {
   return value;
 }
 
-let settingsPage: string | null = null;
+/** Settings' pages; each has its own route, which is how Steam's sidebar switches pages. */
+export type SettingsPageId = "general" | "model" | "safety" | "skills" | "about";
+export const settingsPageRoute = (page: SettingsPageId) => `${SETTINGS_ROUTE}/${page}`;
 
-/** Opens Settings at one of its pages, by the page's identifier. */
-export function openSettingsAt(page: string) {
-  settingsPage = page;
-  Navigation.Navigate(SETTINGS_ROUTE);
+/** Opens Settings at one of its pages. */
+export function openSettingsAt(page: SettingsPageId) {
+  Navigation.Navigate(settingsPageRoute(page));
   Navigation.CloseSideMenus();
-}
-
-/** Read once by Settings as it opens; null opens the first page. */
-export function takeSettingsPage() {
-  const value = settingsPage;
-  settingsPage = null;
-  return value;
 }

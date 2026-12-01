@@ -31,7 +31,8 @@ function onReply(title: string, text: string, failed: boolean) {
 export default definePlugin(() => {
   void initLanguage();
   routerHook.addRoute(SETUP_ROUTE, SetupPage, { exact: true });
-  routerHook.addRoute(SETTINGS_ROUTE, SettingsPage, { exact: true });
+  // Not exact: each Settings page has its own route under this one.
+  routerHook.addRoute(SETTINGS_ROUTE, SettingsPage, { exact: false });
   const stopActivity = startActivity();
   const replyListener = addEventListener<[string, string, boolean]>("chat_reply", onReply);
 

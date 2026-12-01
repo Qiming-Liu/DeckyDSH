@@ -3,7 +3,7 @@ import { DialogButton, Focusable, GamepadButton, Navigation, QuickAccessTab, qui
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   chatAnswer, chatCancel, chatDelete, chatList, chatNew, ChatItem, ChatMeta, chatPrepare, chatRelease, chatSend,
-  ChatSnapshot, chatSnapshot, chatUpdate, getSettings, Permission, saveSettings, Settings, SkillInfo, skillsList, takeScreenshot,
+  ChatSnapshot, chatSnapshot, chatUpdate, getSettings, Permission, saveSettings, Settings, takeScreenshot,
   testNotice, acknowledgeTestNotice,
 } from "../utils/backend";
 import { basename, blocks, contextUsed, copyText, errorText, Tool } from "../utils/chat";
@@ -42,7 +42,7 @@ const TITLE_CSS = quickAccessMenuClasses?.Title ? `.${quickAccessMenuClasses.Tit
 // Taking a screenshot waits this long for the Quick Access menu to slide away.
 const SHOT_DELAY_MS = 700;
 // What the next message carries, kept while the panel is closed for a screenshot.
-const kept: { files: string[]; skill: string | null } = { files: [], skill: null };
+const kept: { files: string[] } = { files: [] };
 
 /** The Quick Access chat, laid out like the design: fixed header and composer, scrolling messages. */
 export default function Chat({ noKey }: { noKey?: boolean }) {
@@ -56,9 +56,6 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
     kept.files = typeof next === "function" ? next(previous) : next;
     return kept.files;
   });
-  const [skill, setSkillState] = useState<string | null>(() => kept.skill);
-  const setSkill = (next: string | null) => { kept.skill = next; setSkillState(next); };
-  const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [error, setError] = useState<string | null>(null);
   // Voice problems ("didn't catch that") show briefly above the talk button, not in the chat.
   const [notice, setNotice] = useState<string | null>(null);
@@ -68,7 +65,7 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
   const [draft, setDraft] = useState("");
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const [busySince, setBusySince] = useState<number | null>(null);
-  const [menu, setMenu] = useState<"session" | "history" | "permission" | "add" | "skill" | null>(null);
+  const [menu, setMenu] = useState<"session" | "history" | "permission" | "add" | null>(null);
   const composer = useRef<HTMLDivElement>(null);
   const [dialog, setDialog] = useState<PanelDialogSpec | null>(null);
   const ask = (title: string, body: string, danger = false) => new Promise<boolean>(resolve => {
@@ -206,9 +203,8 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
   };
 
   const send = async (spoken: string) => {
-    if (!spoken && !files.length && !skill) return;
-    // A skill picked from the + menu travels as a plain request ahead of the message.
-    const text = skill ? [`Use the "${skill}" skill.`, spoken].filter(Boolean).join("\n\n") : spoken;
+    if (!spoken && !files.length) return;
+    const text = spoken;
     setError(null);
     // Shown at once; dsh may still be starting or loading the chat.
     setSending(text);
@@ -217,7 +213,6 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
     const result = await chatSend(id, text, files);
     if (!result.ok) { setSending(null); setError(errorText(t, result)); return; }
     setFiles([]);
-    setSkill(null);
     await refresh(id, true);
     setSending(null);
     void loadList();
@@ -295,14 +290,9 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
     } },
     { label: t("addScreenshot"), icon: ICONS.camera, onSelect: () => { void screenshot(); } },
     "-",
-    { label: t("addSkill"), icon: ICONS.book, onSelect: () => {
-      void skillsList().then(list => { setSkills(list.filter(entry => entry.enabled)); setMenu("skill"); });
-    } },
+    // Skills are turned on and off in Settings; the agent picks the one a request needs.
+    { label: t("addSkill"), icon: ICONS.book, onSelect: () => openSettingsAt("skills") },
   ];
-  const skillItems = (): MenuEntry[] => skills.length
-    ? skills.map(entry => ({ label: entry.name, desc: entry.description, selected: entry.id === skill, onSelect: () => setSkill(entry.id) }))
-    : [{ label: t("addSkillNone"), disabled: true }];
-
   // The panel closes so the game is in the picture, then opens again with the shot attached.
   const screenshot = async () => {
     Navigation.CloseSideMenus();
@@ -410,9 +400,7 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
           <span style={{ position: "absolute", left: "50%", bottom: -5, width: 10, height: 10, background: "#3d4450", transform: "translateX(-50%) rotate(45deg)" }} />
         </div>
       </div>}
-      {(files.length > 0 || skill) && <Focusable flow-children="horizontal" style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-        {skill && <DialogButton className="dsh-btn" aria-label={t("removeSkill", { name: skill })} onClick={() => setSkill(null)}
-          style={{ width: "auto", minWidth: 0, height: 24, padding: "0 8px", fontSize: 12, background: colors.button }}>{t("addSkill")}: {skill} ✕</DialogButton>}
+      {files.length > 0 && <Focusable flow-children="horizontal" style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
         {files.map(path => <DialogButton key={path} className="dsh-btn" aria-label={t("removeFile", { name: basename(path) })}
           onClick={() => setFiles(previous => previous.filter(entry => entry !== path))}
           style={{ width: "auto", minWidth: 0, height: 24, padding: "0 8px", fontSize: 12, background: colors.button }}>{basename(path)} ✕</DialogButton>)}
@@ -470,7 +458,7 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
         </div>}
       </Focusable>
     </div>
-    {menu && <Popover entries={menu === "session" ? sessionItems() : menu === "history" ? historyItems() : menu === "permission" ? permissionItems() : menu === "skill" ? skillItems() : addItems()}
+    {menu && <Popover entries={menu === "session" ? sessionItems() : menu === "history" ? historyItems() : menu === "permission" ? permissionItems() : addItems()}
       position={menu === "session" || menu === "history" ? { top: 36 } : { bottom: menuBottom() }} onClose={close} />}
     {dialog && <PanelDialog t={t} spec={dialog} />}
   </Focusable>;

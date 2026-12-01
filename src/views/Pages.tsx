@@ -8,7 +8,7 @@ import {
 } from "../utils/backend";
 import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
 import { readmeUrl } from "../utils/readme";
-import { openSetupForProvider, openSetupFromStart, takeSettingsPage } from "../utils/routes";
+import { openSetupForProvider, openSetupFromStart, settingsPageRoute } from "../utils/routes";
 import { colors, FOCUS_CSS, FOOTER, mono, PAGE_CSS, STATUS_BAR } from "../utils/theme";
 import { modelLabel, PermissionCards, Pill, ProviderIcon } from "./common";
 import {
@@ -46,8 +46,6 @@ export function SettingsPage() {
   const t = useT();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
-  // The chat's "no key yet" note opens Settings at Model.
-  const [page, setPage] = useState(() => takeSettingsPage() ?? "general");
 
   useEffect(() => {
     void getSettings().then(setSettings);
@@ -83,15 +81,15 @@ export function SettingsPage() {
 
   return <div style={{ paddingTop: STATUS_BAR, paddingBottom: FOOTER, height: "100%", boxSizing: "border-box" }}>
     <style>{FOCUS_CSS + PAGE_CSS}</style>
-    <SidebarNavigation title={title as unknown as string} showTitle page={page} onPageRequested={setPage} pages={[
-      { identifier: "general", title: t("settingsGeneral"), hideTitle: true, icon: <SlidersIcon />,
+    <SidebarNavigation title={title as unknown as string} showTitle pages={[
+      { route: settingsPageRoute("general"), title: t("settingsGeneral"), hideTitle: true, icon: <SlidersIcon />,
         content: settings ? <General t={t} settings={settings} onChange={change} /> : null },
-      { identifier: "model", title: t("settingsModel"), hideTitle: true, icon: <ChipIcon />,
+      { route: settingsPageRoute("model"), title: t("settingsModel"), hideTitle: true, icon: <ChipIcon />,
         content: settings ? <ModelPage t={t} settings={settings} onChange={change} /> : null },
-      { identifier: "safety", title: t("settingsSafety"), hideTitle: true, icon: <ShieldIcon />,
+      { route: settingsPageRoute("safety"), title: t("settingsSafety"), hideTitle: true, icon: <ShieldIcon />,
         content: settings ? <SafetyPage t={t} settings={settings} onChange={change} /> : null },
-      { identifier: "skills", title: t("settingsSkills"), hideTitle: true, icon: <PuzzleIcon />, content: <SkillsPage t={t} /> },
-      { identifier: "about", title: t("settingsAbout"), hideTitle: true, icon: <InfoIcon />,
+      { route: settingsPageRoute("skills"), title: t("settingsSkills"), hideTitle: true, icon: <PuzzleIcon />, content: <SkillsPage t={t} /> },
+      { route: settingsPageRoute("about"), title: t("settingsAbout"), hideTitle: true, icon: <InfoIcon />,
         content: <About t={t} status={status} onStatus={setStatus} /> },
     ]} />
   </div>;
