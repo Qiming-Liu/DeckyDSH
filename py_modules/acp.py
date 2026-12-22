@@ -45,6 +45,24 @@ class AcpProcess:
     def alive(self) -> bool:
         return self._process.poll() is None
 
+    @property
+    def has_jobs(self) -> bool:
+        """Whether a command dsh started still runs. dsh has no child processes of its own."""
+        parent = str(self._process.pid)
+        try:
+            pids = [name for name in os.listdir("/proc") if name.isdigit()]
+        except OSError:
+            return False
+        for pid in pids:
+            try:
+                with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as file:
+                    state, ppid = file.read().rpartition(")")[2].split()[:2]
+            except (OSError, ValueError):
+                continue
+            if ppid == parent and state != "Z":
+                return True
+        return False
+
     def request(self, method: str, params: dict) -> concurrent.futures.Future:
         future: concurrent.futures.Future = concurrent.futures.Future()
         with self._lock:

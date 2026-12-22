@@ -1,10 +1,15 @@
 import concurrent.futures
 import json
+import os
 import shutil
+import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
+import acp
 import agent_context
 import api_key
 import chat
@@ -20,6 +25,8 @@ class FakeDsh:
     """Stands in for acp.AcpProcess; the test plays dsh's side."""
 
     instances: list["FakeDsh"] = []
+    lost: set[str] = set()
+    opened = 0
 
     def __init__(self, argv, env, cwd, on_notification, on_request, on_exit):
         self.argv, self.env, self.cwd = argv, env, cwd
@@ -28,6 +35,8 @@ class FakeDsh:
         self.notifications: list[tuple[str, dict]] = []
         self.responses: list[tuple[object, dict | None]] = []
         self.alive = True
+        # Whether a command it started still runs, and the sessions it cannot load.
+        self.has_jobs = False
         FakeDsh.instances.append(self)
 
     def initialize(self, timeout):
@@ -36,7 +45,10 @@ class FakeDsh:
     def request(self, method, params):
         future = concurrent.futures.Future()
         if method == "session/new":
-            future.set_result({"sessionId": f"s{len(FakeDsh.instances)}"})
+            FakeDsh.opened += 1
+            future.set_result({"sessionId": f"s{FakeDsh.opened}"})
+        elif method == "session/resume" and params["sessionId"] in FakeDsh.lost:
+            future.set_exception(acp.AcpError("session is not resumable", -32602))
         elif method == "session/resume":
             future.set_result({"configOptions": []})
         elif method == "session/close":
@@ -60,6 +72,26 @@ class FakeDsh:
         self.notify_client("session/update", {"sessionId": session_id, "update": update})
 
 
+class ProcessTest(unittest.TestCase):
+    def test_a_command_dsh_started_counts_as_a_job_until_it_ends(self):
+        script = "import subprocess, sys; sys.stdin.readline(); p = subprocess.Popen(['sleep', '30']); " \
+                 "sys.stdin.readline(); p.kill(); p.wait(); sys.stdin.read()"
+        process = acp.AcpProcess([sys.executable, "-c", script], {}, "/", lambda *a: None, lambda *a: None, lambda *a: None)
+        self.addCleanup(process.stop)
+
+        def reaches(wanted):
+            for _ in range(100):
+                if process.has_jobs == wanted:
+                    return True
+                time.sleep(0.05)
+            return False
+        self.assertFalse(process.has_jobs)
+        process.notify("x", {})
+        self.assertTrue(reaches(True))
+        process.notify("x", {})
+        self.assertTrue(reaches(False))
+
+
 class ChatTest(unittest.TestCase):
     def setUp(self):
         shutil.rmtree(paths.DATA_DIR, ignore_errors=True)
@@ -69,9 +101,9 @@ class ChatTest(unittest.TestCase):
         for key in MANIFEST["assets"]:
             if key == runtime.platform_key():
                 runtime.write_marker(root, MANIFEST["assets"][key]["sha256"], MANIFEST["dsh"])
-        FakeDsh.instances = []
+        FakeDsh.instances, FakeDsh.lost, FakeDsh.opened = [], set(), 0
         self.chats_dir = Path(tempfile.mkdtemp())
-        self.service = chat.ChatService(FakeDsh, self.chats_dir, release_delay=0.05)
+        self.service = chat.ChatService(FakeDsh, self.chats_dir, release_delay=0.05, settle_delay=0.05)
 
     def start_chat(self):
         return self.service.new()["id"]
@@ -137,6 +169,7 @@ class ChatTest(unittest.TestCase):
     def test_dsh_exit_ends_the_running_turn(self):
         session = self.start_chat()
         self.service.send(session, "hello")
+        FakeDsh.instances[-1].alive = False
         FakeDsh.instances[-1].exit_client(1, "fatal: out of memory")
         snapshot = self.service.snapshot(session)
         self.assertFalse(snapshot["busy"])
@@ -159,12 +192,127 @@ class ChatTest(unittest.TestCase):
         methods = [method for method, _, _ in FakeDsh.instances[-1].requests]
         self.assertEqual(methods, ["session/resume", "session/prompt"])
 
-    def test_a_second_message_waits_for_the_first(self):
+    def join(self, name):
+        for thread in [t for t in __import__("threading").enumerate() if t.name == name]:
+            thread.join(2)
+
+    def prompts(self):
+        return [params["prompt"][0]["text"] for dsh in FakeDsh.instances
+                for method, params, _ in dsh.requests if method == "session/prompt"]
+
+    def test_messages_added_during_a_turn_are_sent_together_after_it(self):
         session = self.start_chat()
         self.service.send(session, "one")
-        with self.assertRaises(chat.ChatError) as raised:
-            self.service.send(session, "two")
-        self.assertEqual(raised.exception.code, "busy")
+        version = self.service.snapshot(session)["version"]
+        self.service.send(session, "two")
+        self.service.send(session, "three", ["/home/deck/notes.txt"])
+        waiting = self.service.snapshot(session, version)
+        self.assertEqual(waiting["queued"], {"text": "two\n\nthree", "files": ["/home/deck/notes.txt"], "failed": False})
+        self.assertEqual(self.prompts(), ["one"])
+        # The panel is closed: the message is sent all the same, and dsh stops after its turn.
+        self.service.release()
+        FakeDsh.instances[-1].prompt().set_result({"stopReason": "end_turn"})
+        self.assertTrue(self.service.snapshot(session)["busy"])
+        self.join("dsh-queued")
+        self.assertEqual(self.prompts(), ["one", "two\n\nthree"])
+        self.assertIsNone(self.service.snapshot(session)["queued"])
+        FakeDsh.instances[-1].prompt().set_result({"stopReason": "end_turn"})
+        self.join_release()
+        self.assertFalse(FakeDsh.instances[-1].alive)
+
+    def test_a_queued_message_stays_in_sight_until_the_chat_shows_it(self):
+        session = self.start_chat()
+        self.service.send(session, "one")
+        self.service.send(session, "two")
+        self.service.restart()  # dsh starts again before it can take the message.
+        seen = []
+        start = self.service._ensure_live
+        def starting(*args):
+            seen.append(self.service.snapshot(session)["queued"]["text"])
+            self.service.send(session, "three")
+            seen.append(self.service.snapshot(session)["queued"]["text"])
+            return start(*args)
+        self.service._ensure_live = starting
+        FakeDsh.instances[-1].prompt().set_result({"stopReason": "end_turn"})
+        self.join("dsh-queued")
+        self.assertEqual(seen, ["two", "two\n\nthree"])
+        snapshot = self.service.snapshot(session)
+        self.assertEqual(snapshot["queued"]["text"], "three")
+        self.assertEqual([item["text"] for item in snapshot["items"] if item["kind"] == "user"], ["one", "two"])
+
+    def test_a_queued_message_survives_the_plugin_ending(self):
+        session = self.start_chat()
+        self.service.send(session, "one")
+        self.service.send(session, "two", ["/home/deck/notes.txt"])
+        reopened = chat.ChatService(FakeDsh, self.chats_dir)
+        self.assertEqual(reopened.snapshot(session)["queued"],
+                         {"text": "two", "files": ["/home/deck/notes.txt"], "failed": True})
+        self.assertNotIn("queued", reopened.list()[0])
+        reopened.unqueue(session)
+        self.assertIsNone(chat.ChatService(FakeDsh, self.chats_dir).snapshot(session)["queued"])
+
+    def test_stopping_a_turn_sends_what_was_added_to_it(self):
+        session = self.start_chat()
+        self.service.send(session, "one")
+        self.service.send(session, "two")
+        self.service.cancel(session)
+        FakeDsh.instances[-1].prompt().set_result({"stopReason": "cancelled"})
+        self.join("dsh-queued")
+        self.assertEqual(self.prompts(), ["one", "two"])
+
+    def test_a_queued_message_can_be_taken_back(self):
+        session = self.start_chat()
+        self.service.send(session, "one")
+        self.service.send(session, "two")
+        self.assertEqual(self.service.unqueue(session)["text"], "two")
+        self.assertIsNone(self.service.unqueue(session))
+        FakeDsh.instances[-1].prompt().set_result({"stopReason": "end_turn"})
+        self.assertFalse(self.service.snapshot(session)["busy"])
+        self.assertEqual(self.prompts(), ["one"])
+
+    def test_a_queued_message_stays_when_it_cannot_be_sent(self):
+        session = self.start_chat()
+        self.service.send(session, "one")
+        self.service.send(session, "two")
+        FakeDsh.instances[-1].prompt().set_exception(RuntimeError("network down"))
+        snapshot = self.service.snapshot(session)
+        self.assertEqual((snapshot["busy"], snapshot["queued"]["text"], snapshot["queued"]["failed"]), (False, "two", True))
+        self.service.unqueue(session)
+        self.service.send(session, "three")
+        self.service.send(session, "four")
+        FakeDsh.instances[-1].alive = False
+        self.service._spawn = None  # dsh cannot start again
+        FakeDsh.instances[-1].prompt().set_result({"stopReason": "end_turn"})
+        self.join("dsh-queued")
+        snapshot = self.service.snapshot(session)
+        self.assertEqual((snapshot["busy"], snapshot["queued"]["text"], snapshot["queued"]["failed"]), (False, "four", True))
+
+    def test_settings_changed_during_a_turn_apply_when_it_ends(self):
+        session = self.start_chat()
+        self.service.send(session, "one")
+        first = FakeDsh.instances[-1]
+        plugin_settings.save({"default_permission": "read-only"})
+        self.service.restart()
+        self.assertTrue(first.alive)
+        first.prompt().set_result({"stopReason": "end_turn"})
+        self.join("dsh-restart")
+        self.assertFalse(first.alive)
+        self.service.new()
+        self.assertEqual(self.service.list()[0]["preset"], "read-only")
+
+    def test_settings_changed_during_a_turn_apply_to_the_message_queued_after_it(self):
+        session = self.start_chat()
+        self.service.send(session, "one")
+        first = FakeDsh.instances[-1]
+        self.service.restart()
+        self.service.send(session, "two")
+        first.prompt().set_result({"stopReason": "end_turn"})
+        self.join("dsh-queued")
+        self.assertFalse(first.alive)
+        # The stopped dsh reports its exit late; the chat it no longer runs stays busy.
+        first.exit_client(0, "")
+        self.assertTrue(self.service.snapshot(session)["busy"])
+        self.assertEqual([method for method, _, _ in FakeDsh.instances[-1].requests], ["session/resume", "session/prompt"])
 
     def test_rename_and_star_stay_in_the_plugin_and_delete_also_removes_what_dsh_kept(self):
         session = self.start_chat()
@@ -187,11 +335,121 @@ class ChatTest(unittest.TestCase):
         self.assertEqual((log.exists(), cache.exists(), other.exists()), (False, False, True))
         # dsh writes the summary once more after closing; the next start clears what has no log.
         cache.write_text("{}", encoding="utf-8")
-        kept = cache.with_name("another.json")
-        kept.write_text("{}", encoding="utf-8")
         self.service.stop()
         self.start_chat()
-        self.assertEqual((cache.exists(), kept.exists()), (False, True))
+        # So does it clear a session no chat belongs to.
+        self.assertEqual((cache.exists(), other.exists()), (False, False))
+
+    def leave(self, session, text, picture=None):
+        """What dsh keeps of a session: a log and a picture the agent looked at."""
+        folder = paths.DSH_HOME / "sessions" / "--home-deck-DeckyDSH--" / session
+        folder.mkdir(parents=True)
+        (folder / "session.v4.jsonl").write_text(text, encoding="utf-8")
+        if picture is None:
+            return folder
+        stored = paths.DSH_HOME / "attachments" / "v1" / "objects" / picture[:2] / picture
+        stored.parent.mkdir(parents=True)
+        stored.write_bytes(b"png")
+        return folder, stored
+
+    def test_pictures_and_records_of_deleted_chats_go_once_the_panel_is_closed(self):
+        workspace = Path(tempfile.mkdtemp())
+        plugin_settings.save({"workspace": str(workspace)})
+        used, unused = "a" * 64, "b" * 64
+        shots = {name: workspace / "screenshots" / name for name in (
+            "screen-20261201-101010.png", "screen-20261202-101010.png", "screen-20261203-101010.png", "my-map.png")}
+        (workspace / "screenshots").mkdir()
+        session = self.start_chat()
+        self.service.send(session, "look")
+        FakeDsh.instances[-1].prompt().set_result({"stopReason": "end_turn"})
+        for name, path in shots.items():
+            path.write_bytes(b"png")
+            if name != "screen-20261203-101010.png":
+                os.utime(path, (0, 0))
+        folder, stored = self.leave(session, f"sha256:{used} screen-20261201-101010.png child", used)
+        child = self.leave("child", "")
+        orphan, orphan_picture = self.leave("orphan", f"sha256:{unused}", unused)
+        self.service.release()
+        time.sleep(0.3)
+        self.assertFalse(orphan.exists() or orphan_picture.exists())
+        self.assertTrue(folder.exists() and stored.exists() and child.exists())
+        # Kept: one a chat uses, one just taken, and a picture that is the player's own.
+        self.assertEqual([path.exists() for path in shots.values()], [True, False, True, True])
+
+    def test_nothing_goes_while_a_needed_log_cannot_be_read(self):
+        session = self.start_chat()
+        folder = self.leave(session, "")
+        (folder / "session.v4.jsonl.zstd").write_bytes(b"not zstd")
+        orphan, picture = self.leave("orphan", "", "c" * 64)
+        self.service.stop()
+        self.start_chat()
+        self.assertTrue(folder.exists() and orphan.exists() and picture.exists())
+
+    def test_clearing_deletes_every_chat_and_picture_but_not_while_one_runs(self):
+        workspace = Path(tempfile.mkdtemp())
+        plugin_settings.save({"workspace": str(workspace)})
+        (workspace / "screenshots").mkdir()
+        shot, own = workspace / "screenshots" / "screen-20261201-101010.png", workspace / "screenshots" / "my-map.png"
+        shot.write_bytes(b"png")
+        own.write_bytes(b"png")
+        session = self.start_chat()
+        folder, picture = self.leave(session, "", "d" * 64)
+        self.service.send(session, "hi")
+        with self.assertRaises(chat.ChatError) as refused:
+            self.service.clear()
+        self.assertEqual(refused.exception.code, "chats_busy")
+        FakeDsh.instances[-1].prompt().set_result({"stopReason": "end_turn"})
+        self.service.clear()
+        self.assertFalse(FakeDsh.instances[-1].alive)
+        self.assertEqual((self.service.list(), [path.name for path in self.chats_dir.iterdir()]), ([], ["index.json"]))
+        self.assertEqual([path.exists() for path in (folder, picture, shot, own)], [False, False, False, True])
+        self.assertNotEqual(self.start_chat(), session)
+
+    def test_an_approval_shows_the_whole_request_until_it_is_answered(self):
+        session = self.start_chat()
+        self.service.send(session, "clean up")
+        dsh = FakeDsh.instances[-1]
+        command = "echo " + "x" * 1000 + "; rm -rf ~/Games"
+        dsh.update(session, sessionUpdate="tool_call", toolCallId="t1", title="bash",
+                   rawInput={"description": "tidy", "command": command})
+        dsh.ask_client(7, "session/request_permission", {"sessionId": session, "toolCall": {"toolCallId": "t1"}})
+        item = self.service.snapshot(session)["items"][-1]
+        self.assertEqual((item["input"], item["cut"]), (command + "\ndescription: tidy", 0))
+        self.service.answer(session, item["request"], False)
+        self.assertNotIn("input", self.service.snapshot(session)["items"][-1])
+        # What a file would be written with is part of the request, and a cut one says so.
+        content = "y" * chat.REQUEST_LIMIT
+        dsh.update(session, sessionUpdate="tool_call", toolCallId="t2", title="write",
+                   rawInput={"content": content, "file_path": "/a"})
+        dsh.ask_client(8, "session/request_permission", {"sessionId": session, "toolCall": {"toolCallId": "t2"}})
+        item = self.service.snapshot(session)["items"][-1]
+        self.assertTrue(item["input"].startswith("/a\ncontent: yyy"))
+        self.assertEqual(item["cut"], len("/a\ncontent: "))
+
+    def write_totals(self, session, uncached, output, cached, turn_open=False):
+        path = paths.DSH_HOME / "storages" / "session_projcache" / "sessions" / f"{session}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"record": {"rows": {
+            "turnBoundary": {"val": {"openTurnStartSeq": 3 if turn_open else None}},
+            "tokenUsage": {"val": {"totals": {"uncachedInputTokens": uncached, "outputTokens": output,
+                                              "cacheReadTokens": cached, "cacheWriteTokens": 0}}}}}}), encoding="utf-8")
+
+    def test_every_turn_says_how_many_tokens_it_used(self):
+        session = self.start_chat()
+
+        def turn(*totals):
+            self.service.send(session, "hi")
+            self.write_totals(session, *totals, turn_open=True)
+            FakeDsh.instances[-1].prompt().set_result({"stopReason": "end_turn"})
+            time.sleep(0.15)
+            self.assertNotIn("tokens", self.service.snapshot(session)["items"][-1])
+            self.write_totals(session, *totals)
+            time.sleep(0.3)
+            return self.service.snapshot(session)["items"][-1]["tokens"]
+        self.assertEqual(turn(400, 50, 600), {"total": 1050, "cached": 600})
+        self.assertEqual(turn(500, 60, 1600), {"total": 1110, "cached": 1000})
+        saved = json.loads((self.chats_dir / f"{session}.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved[-1]["tokens"]["total"], 1110)
 
     def test_a_running_turn_says_when_it_started(self):
         session = self.start_chat()
@@ -229,6 +487,121 @@ class ChatTest(unittest.TestCase):
         methods = [method for method, _, _ in FakeDsh.instances[-1].requests]
         self.assertIsNot(FakeDsh.instances[-1], first)
         self.assertEqual(methods, ["session/resume", "session/prompt"])
+
+    def test_a_new_chat_is_not_made_while_an_empty_one_is_there(self):
+        first = self.start_chat()
+        self.assertEqual(self.start_chat(), first)
+        self.service.send(first, "hello")
+        second = self.start_chat()
+        self.assertNotEqual(second, first)
+        # Empty chats left by an earlier version go; a named one stays.
+        for name in ("old1", "old2"):
+            self.service._chats[name] = chat.Chat({"id": name, "title": "", "cwd": "/elsewhere", "updated": 1})
+        self.service._chats["named"] = chat.Chat({"id": "named", "title": "Mine", "cwd": "/elsewhere", "updated": 1})
+        self.assertEqual(self.start_chat(), second)
+        self.assertEqual({meta["id"] for meta in self.service.list()}, {first, second, "named"})
+
+    def test_an_empty_chat_with_another_approval_mode_is_not_used_again(self):
+        first = self.start_chat()
+        plugin_settings.save({"default_permission": "danger-full-access", "risk_accepted": True})
+        self.service.restart()
+        second = self.service.new()
+        self.assertEqual((second["preset"], second["id"] == first), ("danger-full-access", False))
+        self.assertEqual([meta["id"] for meta in self.service.list()], [second["id"]])
+
+    def test_a_chat_dsh_cannot_load_goes_on_in_a_new_session(self):
+        session = self.start_chat()
+        self.service.send(session, "my save is on the SD card")
+        dsh = FakeDsh.instances[-1]
+        dsh.update(session, sessionUpdate="agent_message_chunk", messageId="m1", content={"type": "text", "text": "Noted."})
+        dsh.prompt().set_result({"stopReason": "end_turn"})
+        self.service.stop()
+        FakeDsh.lost = {session}
+        self.service.send(session, "where is it?")
+        dsh = FakeDsh.instances[-1]
+        self.assertEqual([method for method, _, _ in dsh.requests], ["session/resume", "session/new", "session/prompt"])
+        sent = dsh.requests[-1][1]
+        replacement = sent["sessionId"]
+        self.assertNotEqual(replacement, session)
+        self.assertIn("Player: my save is on the SD card\n\nYou: Noted.", sent["prompt"][0]["text"])
+        self.assertEqual(sent["prompt"][1]["text"], "where is it?")
+        # The answer of the new session lands in the same chat, which shows what happened.
+        dsh.update(replacement, sessionUpdate="agent_message_chunk", messageId="m2", content={"type": "text", "text": "On the card."})
+        dsh.prompt().set_result({"stopReason": "end_turn"})
+        items = self.service.snapshot(session)["items"]
+        self.assertEqual([item.get("code") or item["kind"] for item in items],
+                         ["user", "assistant", "end_turn", "memory_lost", "user", "assistant", "end_turn"])
+        # The background goes along once, and the new session is the one resumed from now on.
+        self.service.send(session, "thanks")
+        self.assertEqual([part["text"] for part in dsh.requests[-1][1]["prompt"]], ["thanks"])
+        dsh.prompt().set_result({"stopReason": "end_turn"})
+        self.service.stop()
+        again = chat.ChatService(FakeDsh, self.chats_dir, release_delay=0.05)
+        again.prepare(session)
+        self.assertEqual(FakeDsh.instances[-1].requests[-1][1]["sessionId"], replacement)
+
+    def test_dsh_going_away_while_loading_a_chat_does_not_replace_its_session(self):
+        session = self.start_chat()
+        self.service.send(session, "hello")
+        FakeDsh.instances[-1].prompt().set_result({"stopReason": "end_turn"})
+        self.service.stop()
+
+        def gone(fake, method, params):
+            future = concurrent.futures.Future()
+            future.set_exception(acp.AcpError("dsh exited"))
+            return future
+        with unittest.mock.patch.object(FakeDsh, "request", gone), self.assertRaises(chat.ChatError):
+            self.service.send(session, "again")
+        self.assertNotIn("session", self.service.list()[0])
+
+    def test_a_background_job_keeps_dsh_until_it_ends(self):
+        session = self.start_chat()
+        self.service.send(session, "copy the game")
+        dsh = FakeDsh.instances[-1]
+        dsh.has_jobs = True
+        dsh.prompt().set_result({"stopReason": "end_turn"})
+        self.service.release()
+        time.sleep(0.2)
+        self.assertTrue(dsh.alive)
+        # A changed setting waits for the job too; a new chat, which must follow it, does not.
+        self.service.restart()
+        self.assertTrue(dsh.alive)
+        dsh.has_jobs = False
+        time.sleep(0.2)
+        self.assertFalse(dsh.alive)
+
+    def test_a_new_chat_follows_changed_settings_even_while_a_job_runs(self):
+        session = self.start_chat()
+        self.service.send(session, "copy the game")
+        dsh = FakeDsh.instances[-1]
+        dsh.has_jobs = True
+        dsh.prompt().set_result({"stopReason": "end_turn"})
+        self.service.restart()
+        self.start_chat()
+        self.assertFalse(dsh.alive)
+
+    def test_a_job_that_never_ends_does_not_hold_dsh_for_good(self):
+        self.start_chat()
+        dsh = FakeDsh.instances[-1]
+        dsh.has_jobs = True
+        with unittest.mock.patch.object(chat, "JOBS_LIMIT", 0.1):
+            self.service.release()
+            time.sleep(0.4)
+        self.assertFalse(dsh.alive)
+
+    def test_what_dsh_says_when_a_job_ended_is_saved_and_announced(self):
+        heard = []
+        self.service._on_reply = lambda *args: heard.append(args)
+        session = self.start_chat()
+        self.service.send(session, "copy the game")
+        dsh = FakeDsh.instances[-1]
+        dsh.prompt().set_result({"stopReason": "end_turn"})
+        heard.clear()
+        dsh.update(session, sessionUpdate="agent_message_chunk", messageId="m9", content={"type": "text", "text": "Copied."})
+        time.sleep(0.2)
+        self.assertEqual(heard, [("copy the game", "Copied.", False, session)])
+        saved = json.loads((self.chats_dir / f"{session}.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved[-1]["text"], "Copied.")
 
     def test_closing_the_panel_during_a_reply_stops_dsh_after_it(self):
         session = self.start_chat()

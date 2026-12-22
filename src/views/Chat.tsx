@@ -3,7 +3,7 @@ import { DialogButton, Focusable, GamepadButton, Navigation, QuickAccessTab, qui
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   chatAnswer, chatCancel, chatDelete, chatList, chatNew, ChatItem, ChatMeta, chatPrepare, chatRelease, chatSend,
-  ChatSnapshot, chatSnapshot, chatUpdate, getSettings, Permission, saveSettings, Settings, takeScreenshot,
+  ChatSnapshot, chatSnapshot, chatUnqueue, chatUpdate, getSettings, Permission, saveSettings, Settings, takeScreenshot,
   testNotice, acknowledgeTestNotice,
 } from "../utils/backend";
 import { basename, blocks, contextUsed, copyText, errorText, Tool } from "../utils/chat";
@@ -19,7 +19,11 @@ import { Elapsed, Glyph, Icon, IconButton, ICONS, LiveWaveform, MenuEntry, Panel
 
 type Full = Extract<ChatSnapshot, { busy: boolean }>;
 const POLL_BUSY_MS = 400;
+// dsh also writes by itself, once a background job ends.
+const POLL_IDLE_MS = 3000;
 const NOTICE_MS = 3500;
+// Y and X do nothing this long once an approval waits for them: the press may have been meant for something else.
+const ANSWER_DELAY_MS = 1000;
 // Decky pads the top of a panel; the chat title sits right under the plugin name instead.
 const TITLE_PULL = 12;
 
@@ -45,8 +49,12 @@ const SHOT_DELAY_MS = 700;
 // What an empty chat offers to ask.
 const EXAMPLES = ["chatExample1", "chatExample2", "chatExample3", "chatExample4"] as const;
 // What the next message carries, kept while the panel is closed: for a screenshot,
-// or because the player went back to the game with words half typed.
-const kept: { files: string[]; draft: string } = { files: [], draft: "" };
+// or because the player went back to the game with words half typed. A message dsh did
+// not take stays too; its chat is null when none could be started.
+type Failed = { chat: string | null; text: string; files: string[] };
+// Set by the panel on screen, which shows a draft that arrives after it opened.
+let showDraft: ((text: string) => void) | null = null;
+const kept: { files: string[]; draft: string; failed: Failed | null } = { files: [], draft: "", failed: null };
 
 /** The Quick Access chat, laid out like the design: fixed header and composer, scrolling messages. */
 export default function Chat({ noKey }: { noKey?: boolean }) {
@@ -63,16 +71,18 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
   const [error, setError] = useState<string | null>(null);
   // Voice problems ("didn't catch that") show briefly above the talk button, not in the chat.
   const [notice, setNotice] = useState<string | null>(null);
+  // A chat is being started, which takes a few seconds while dsh starts.
+  const [starting, setStarting] = useState(false);
+  const newChat = useRef<Promise<string | null> | null>(null);
   // What was just said, shown until dsh has it in the chat.
   const [sending, setSending] = useState<string | null>(null);
-  // What the player added while a turn was running; sent once the turn finishes.
-  const [queued, setQueued] = useState<{ text: string; files: string[] } | null>(null);
   // A message dsh did not take (it could not start, the network was down): kept to send again.
-  const [failed, setFailed] = useState<{ text: string; files: string[] } | null>(null);
-  const busyRef = useRef(false);
+  const [failed, setFailedState] = useState<Failed | null>(() => kept.failed);
+  const setFailed = (next: Failed | null) => { kept.failed = next; setFailedState(next); };
   const [settings, setSettings] = useState<Settings | null>(null);
   const [draft, setDraftState] = useState(() => kept.draft);
-  const setDraft = (text: string) => { kept.draft = text; setDraftState(text); };
+  const setDraft = (text: string) => { kept.draft = text; showDraft?.(text); };
+  useEffect(() => { showDraft = setDraftState; return () => { showDraft = null; }; }, []);
   const [open, setOpen] = useState<Record<number, boolean>>({});
   const [busySince, setBusySince] = useState<number | null>(null);
   const [menu, setMenu] = useState<"session" | "history" | "permission" | "add" | null>(null);
@@ -109,7 +119,12 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
 
   const refresh = async (id: string, force = false): Promise<void> => {
     const result = await chatSnapshot(id, force ? 0 : version.current);
-    if (!result.ok) { setError(errorText(t, result)); return; }
+    if (!result.ok) {
+      // Settings can delete every chat while the panel is only hidden.
+      if (result.error === "unknown_chat" && id === currentRef.current) { setCurrent(null); showFirstOrNew(await loadList(), id); return; }
+      setError(errorText(t, result));
+      return;
+    }
     const value = result.value;
     // An answer for a chat no longer on screen changes nothing.
     if (value.unchanged || id !== currentRef.current) return;
@@ -160,12 +175,11 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
     setSnapshot(null);
     setOpen({});
     setSending(null);
-    setFailed(null);
     if (current) {
       void refresh(current, true);
       // dsh starts and loads this chat while the player is still talking; a failure
-      // here shows up when sending instead.
-      void chatPrepare(current).catch(() => undefined);
+      // here shows up when sending instead. The chat may have changed: dsh can have lost it.
+      void chatPrepare(current).then(() => refresh(current)).catch(() => undefined);
     }
   }, [current]);
 
@@ -193,8 +207,13 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
     setPanelVisible(!page.hidden);
     const onVisibility = () => {
       setPanelVisible(!page.hidden);
-      if (page.hidden) void chatRelease().catch(() => undefined);
-      else if (current) void chatPrepare(current).catch(() => undefined);
+      if (page.hidden) {
+        void leave();
+        void chatRelease().catch(() => undefined);
+      } else {
+        comeBack();
+        if (current) void chatPrepare(current).catch(() => undefined);
+      }
     };
     page.addEventListener("visibilitychange", onVisibility);
     return () => page.removeEventListener("visibilitychange", onVisibility);
@@ -202,8 +221,10 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
   useEffect(() => () => { setPanelVisible(false); void chatRelease().catch(() => undefined); }, []);
 
   useEffect(() => {
-    if (!current || !snapshot?.busy) return;
-    const timer = setInterval(() => { void refresh(current); }, POLL_BUSY_MS);
+    if (!current || !snapshot) return;
+    const timer = setInterval(() => {
+      if (snapshot.busy || !root.current?.ownerDocument.hidden) void refresh(current);
+    }, snapshot.busy ? POLL_BUSY_MS : POLL_IDLE_MS);
     return () => clearInterval(timer);
   }, [current, snapshot?.busy]);
 
@@ -211,9 +232,9 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
   useEffect(() => {
     if (list.current) list.current.scrollTop = list.current.scrollHeight;
     updateBar();
-  }, [snapshot?.version, height, error, sending, failed]);
+  }, [snapshot?.version, height, error, sending, failed, starting]);
 
-  const startChat = async () => {
+  const openNew = async () => {
     setError(null);
     const result = await chatNew();
     if (!result.ok) { setError(errorText(t, result)); return null; }
@@ -221,34 +242,37 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
     setCurrent(result.value.id);
     return result.value.id;
   };
+  // Pressing again while one starts waits for that one.
+  const startChat = () => {
+    if (!newChat.current) {
+      setStarting(true);
+      newChat.current = openNew().finally(() => { newChat.current = null; setStarting(false); });
+    }
+    return newChat.current;
+  };
 
   const send = async (spoken: string) => {
     if (!spoken && !files.length) return;
-    // dsh takes one turn at a time: words added meanwhile wait, joined into one message.
-    if (busyRef.current) {
-      setQueued(previous => ({
-        text: [previous?.text, spoken].filter(Boolean).join("\n\n"),
-        files: [...new Set([...(previous?.files ?? []), ...files])],
-      }));
-      setFiles([]);
-      return;
-    }
     await sendNow(spoken, files);
   };
   const sendNow = async (text: string, files: string[]) => {
     setError(null);
-    setFailed(null);
     // Shown at once; dsh may still be starting or loading the chat.
     setSending(text);
     // What was said or typed is kept on a failure, so it costs one press, not saying it again.
-    const keep = () => { setSending(null); setFiles([]); setFailed({ text, files }); };
+    const keep = (chat: string | null) => {
+      const before = kept.failed?.chat === chat ? kept.failed : null;
+      setSending(null);
+      setFiles([]);
+      setFailed({ chat, text: [before?.text, text].filter(Boolean).join("\n\n"), files: [...new Set([...(before?.files ?? []), ...files])] });
+    };
     const id = current ?? await startChat();
-    if (!id) { keep(); return; }
+    if (!id) { keep(null); return; }
     const result = await chatSend(id, text, files);
     if (!result.ok) {
-      // Only in the chat it was meant for: the player may have switched while dsh was starting.
-      if (currentRef.current === id) keep(); else setSending(null);
-      setError(errorText(t, result));
+      keep(id);
+      // The player may have switched chats while dsh was starting.
+      if (currentRef.current === id) setError(errorText(t, result));
       return;
     }
     setFiles([]);
@@ -267,6 +291,8 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
       // An empty chat has nothing to keep: start it again with the new mode.
       await chatDelete(current);
       await startChat();
+      // dsh changes modes only between turns.
+      if ((await loadList()).some(chat => chat.busy)) toaster.toast({ title: PLUGIN_NAME, body: t("permissionAfterTurn") });
     } else if (current) {
       toaster.toast({ title: PLUGIN_NAME, body: t("permissionNextChat") });
     }
@@ -274,13 +300,21 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
 
   const meta = chats.find(chat => chat.id === current);
   const busy = snapshot?.busy ?? false;
-  busyRef.current = busy;
-  useEffect(() => {
-    if (busy || !queued || sending !== null) return;
-    const next = queued;
-    setQueued(null);
-    void sendNow(next.text, next.files);
-  }, [busy, queued, sending]);
+  const queued = snapshot?.queued ?? null;
+  // Not sent: refused at once, or its turn came and dsh could not take it.
+  const unsent = failed && (failed.chat ?? current) === current ? failed : queued?.failed ? queued : null;
+  const unqueue = async () => {
+    if (!current) return null;
+    const result = await chatUnqueue(current);
+    if (!result.ok) { setError(errorText(t, result)); return null; }
+    await refresh(current, true);
+    return result.value;
+  };
+  const takeUnsent = async () => {
+    if (unsent !== failed) return unqueue();
+    setFailed(null);
+    return failed;
+  };
   const preset: Permission = snapshot?.preset ?? settings?.default_permission ?? "workspace-write";
   const full = preset === "danger-full-access";
 
@@ -356,12 +390,19 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
     return box && top !== undefined ? box.bottom - top + 4 : 84;
   };
 
-  const { voice, heard, recordSince, talk, discard } = useVoice({
+  const { voice, heard, recordSince, talk, discard, leave, comeBack } = useVoice({
     t, liveText: settings?.live_voice_text ?? true, language: settings?.voice_language ?? "", blocked: sending !== null, send, notify: setNotice,
+    keep: words => setDraft([kept.draft, words].filter(Boolean).join(" ")),
   });
   const pending = snapshot?.items.find((item): item is Extract<ChatItem, { kind: "permission" }> =>
     item.kind === "permission" && item.state === "pending");
+  // Until what was said is on its way, Y and X belong to the recording.
+  const talking = voice !== "idle";
+  const answerable = pending && !talking ? pending.request : null;
+  const waits = useRef<{ request: string | null; since: number }>({ request: null, since: 0 });
+  if (waits.current.request !== answerable) waits.current = { request: answerable, since: Date.now() };
   const answer = (allow: boolean) => {
+    if (Date.now() - waits.current.since < ANSWER_DELAY_MS) return;
     if (current && pending) void chatAnswer(current, pending.request, allow).then(() => refresh(current));
   };
   const stop = () => { if (current) void chatCancel(current); };
@@ -369,14 +410,14 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
     const element = list.current;
     if (element) element.scrollTop += direction * element.clientHeight * 0.85;
   };
-  // Y answers yes, talks (also while a turn runs, to add more), or sends what was said;
-  // X answers no, drops a recording, stops a running turn, or starts a chat. B stays Steam's Back, so a running turn never
+  // Y sends what was said, answers yes, or talks (also while a turn runs, to add more);
+  // X drops a recording, answers no, stops a running turn, or starts a chat. B stays Steam's Back, so a running turn never
   // traps the player in the panel.
   const listening = voice === "recording";
-  const yAction = pending ? () => answer(true) : () => { void talk(); };
-  const xAction = pending ? () => answer(false) : listening ? discard : busy ? stop : () => { void startChat(); };
-  const yLabel = pending ? t("chatAllow") : listening ? t("voiceSend") : busy ? t("chatAddMore") : t("voiceTalk");
-  const xLabel = pending ? t("chatReject") : listening ? t("cancel") : busy ? t("chatStop") : t("padNewChat");
+  const yAction = answerable ? () => answer(true) : () => { void talk(); };
+  const xAction = talking ? discard : answerable ? () => answer(false) : busy ? stop : () => { void startChat(); };
+  const yLabel = answerable ? t("chatAllow") : listening ? t("voiceSend") : busy ? t("chatAddMore") : t("voiceTalk");
+  const xLabel = talking ? t("cancel") : answerable ? t("chatReject") : busy ? t("chatStop") : t("padNewChat");
   // Stable callbacks and memoized blocks let unchanged messages skip re-rendering.
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
@@ -426,8 +467,8 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
             style={{ width: "auto", minWidth: 0, height: 30, padding: "0 12px", fontSize: 13, alignSelf: "flex-start", background: colors.button }}>{t("chatNoKeyOpen")}</DialogButton>
         </div>}
         {!snapshot || snapshot.items.length === 0
-          ? sending === null && !failed && <>
-            <div style={{ color: colors.muted, fontSize: 13 }}>{t("chatEmpty")}</div>
+          ? sending === null && !unsent && <>
+            <div style={{ color: colors.muted, fontSize: 13 }}>{t(starting ? "chatStarting" : "chatEmpty")}</div>
             {/* One press asks; each is something a shipped skill answers. */}
             {snapshot && !busy && EXAMPLES.map(key => <DialogButton key={key} className="dsh-btn" onClick={() => { void send(t(key)); }}
               style={{ width: "100%", minWidth: 0, height: "auto", minHeight: 32, padding: "5px 10px", fontSize: 13, lineHeight: 1.35, textAlign: "left", whiteSpace: "normal", background: "rgba(255,255,255,.06)", color: colors.soft, flexShrink: 0 }}>{t(key)}</DialogButton>)}
@@ -436,35 +477,37 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
             ? <WorkBlock key={block.index} t={t} block={block} live={busy && block.last}
               open={open[block.index] ?? false} onToggle={onToggle} />
             : <Item key={block.index} t={t} item={block.item}
-              tool={block.item.kind === "permission" && block.item.tool ? tools.get(block.item.tool) : undefined} onAnswer={onAnswer} />)}
+              tool={block.item.kind === "permission" && block.item.tool ? tools.get(block.item.tool) : undefined}
+              talking={block.item.kind === "permission" && talking} onAnswer={onAnswer} />)}
         {sending !== null && <>
           <div style={{ alignSelf: "flex-end", maxWidth: "88%", background: "rgba(26,159,255,.18)", border: "1px solid rgba(124,196,255,.25)", borderRadius: 10, padding: "6px 10px", whiteSpace: "pre-wrap", overflowWrap: "anywhere", opacity: .7 }}>{sending}</div>
           <div style={{ color: colors.accentText, fontSize: 13 }}>{t("chatSending")}</div>
         </>}
+        {starting && sending === null && snapshot && snapshot.items.length > 0 && <div style={{ color: colors.accentText, fontSize: 13 }}>{t("chatStarting")}</div>}
         {busy && sending === null && <div style={{ color: colors.accentText, fontSize: 13 }}>{t("chatThinking")}</div>}
-        {queued && <Focusable flow-children="horizontal" style={{ alignSelf: "flex-end", maxWidth: "88%", display: "flex", alignItems: "flex-start", gap: 6 }}>
+        {queued && !queued.failed && <Focusable flow-children="horizontal" style={{ alignSelf: "flex-end", maxWidth: "88%", display: "flex", alignItems: "flex-start", gap: 6 }}>
           <div style={{ minWidth: 0, display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
             <div style={{ background: "rgba(26,159,255,.1)", border: "1px dashed rgba(124,196,255,.35)", borderRadius: 10, padding: "6px 10px", whiteSpace: "pre-wrap", overflowWrap: "anywhere", opacity: .8 }}>
               {queued.text || queued.files.map(basename).join(", ")}
             </div>
             <div style={{ color: colors.muted, fontSize: 12 }}>{t("chatQueued")}</div>
           </div>
-          <RoundButton label={t("chatQueuedCancel")} background={colors.button} color={colors.text} size={26} onClick={() => setQueued(null)}>
+          <RoundButton label={t("chatQueuedCancel")} background={colors.button} color={colors.text} size={26} onClick={() => { void unqueue(); }}>
             <path d="M6 6l12 12M18 6 6 18" />
           </RoundButton>
         </Focusable>}
-        {failed && <Focusable flow-children="horizontal" style={{ alignSelf: "flex-end", maxWidth: "94%", display: "flex", alignItems: "flex-start", gap: 6 }}>
+        {unsent && <Focusable flow-children="horizontal" style={{ alignSelf: "flex-end", maxWidth: "94%", display: "flex", alignItems: "flex-start", gap: 6 }}>
           <div style={{ minWidth: 0, display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
             <div style={{ background: "rgba(227,91,91,.1)", border: "1px dashed rgba(227,91,91,.55)", borderRadius: 10, padding: "6px 10px", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-              {failed.text || failed.files.map(basename).join(", ")}
+              {unsent.text || unsent.files.map(basename).join(", ")}
             </div>
             <div style={{ color: colors.danger, fontSize: 12 }}>{t("chatFailed")}</div>
           </div>
           <RoundButton label={t("retry")} background={colors.soft} color="#0e141b" size={26} disabled={sending !== null || busy}
-            onClick={() => { void sendNow(failed.text, failed.files); }}>
+            onClick={() => { void takeUnsent().then(message => { if (message) return sendNow(message.text, message.files); }); }}>
             <path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5" />
           </RoundButton>
-          <RoundButton label={t("chatFailedDrop")} background={colors.button} color={colors.text} size={26} onClick={() => { setFailed(null); setError(null); }}>
+          <RoundButton label={t("chatFailedDrop")} background={colors.button} color={colors.text} size={26} onClick={() => { setError(null); void takeUnsent(); }}>
             <path d="M6 6l12 12M18 6 6 18" />
           </RoundButton>
         </Focusable>}
@@ -484,8 +527,9 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
           onClick={() => setFiles(previous => previous.filter(entry => entry !== path))}
           style={{ width: "auto", minWidth: 0, height: 24, padding: "0 8px", fontSize: 12, background: colors.button }}>{basename(path)} ✕</DialogButton>)}
       </Focusable>}
-      {/* Typing is opt-in (Settings > Show text input); voice stays on the row below. */}
-      {settings?.show_text_input && !listening && <Focusable flow-children="horizontal" style={{ display: "flex", alignItems: "center", gap: 4 }}>
+      {/* Typing is opt-in (Settings > Show text input); voice stays on the row below. Words
+          kept from a recording the closed panel ended show here either way. */}
+      {(settings?.show_text_input || draft) && !listening && <Focusable flow-children="horizontal" style={{ display: "flex", alignItems: "center", gap: 4 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <TextField {...{ placeholder: t("chatPlaceholder") }} value={draft} onChange={event => setDraft(event.currentTarget.value)} />
         </div>
@@ -494,6 +538,9 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
           onClick={() => { const text = draft.trim(); setDraft(""); void send(text); }}>
           <path d="M12 19V5M6 11l6-6 6 6" />
         </RoundButton>
+        {!settings?.show_text_input && <RoundButton label={t("chatFailedDrop")} background={colors.button} color={colors.text} size={28} onClick={() => setDraft("")}>
+          <path d="M6 6l12 12M18 6 6 18" />
+        </RoundButton>}
       </Focusable>}
       {voice !== "idle" && heard && <div aria-live="polite" style={{ border: "1px dashed rgba(255,255,255,.18)", borderRadius: 4, padding: "4px 8px", fontSize: 13, lineHeight: 1.45, maxHeight: 80, overflowY: "auto", color: colors.muted, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{heard}</div>}
       <Focusable flow-children="horizontal" style={{ display: "flex", alignItems: "center", gap: 4 }}>

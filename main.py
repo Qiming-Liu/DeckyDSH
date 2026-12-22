@@ -265,11 +265,18 @@ class Plugin:
     async def chat_send(self, session_id: str, text: str, files: list | None = None) -> dict:
         return await _chat_call(CHAT.send, session_id, text, files)
 
+    async def chat_unqueue(self, session_id: str) -> dict:
+        return await _chat_call(CHAT.unqueue, session_id)
+
     async def chat_update(self, session_id: str, changes: dict) -> dict:
         return await _chat_call(CHAT.update, session_id, changes)
 
     async def chat_delete(self, session_id: str) -> dict:
         return await _chat_call(CHAT.delete, session_id)
+
+    async def chat_clear(self) -> dict:
+        """Settings > Safety: delete every chat and screenshot."""
+        return await _chat_call(CHAT.clear)
 
     async def chat_release(self) -> dict:
         return await _chat_call(CHAT.release)

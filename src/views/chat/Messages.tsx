@@ -2,6 +2,7 @@ import { DialogButton, Focusable } from "@decky/ui";
 import { CSSProperties, memo, useState } from "react";
 import { ChatItem } from "../../utils/backend";
 import { Block, capitalize, Tool } from "../../utils/chat";
+import { tokenCount } from "../../utils/format";
 import { useT } from "../../utils/i18n";
 import { colors, mono } from "../../utils/theme";
 import Markdown from "../Markdown";
@@ -55,11 +56,15 @@ function ToolRow({ t, tool }: { t: T; tool: Tool }) {
   </>;
 }
 
+// An approval longer than this is worth reading from its start, which is above the buttons.
+const LONG_REQUEST = 400;
+
 /**
- * One message, approval or notice in the chat. `tool` is the command an approval is for.
+ * One message, approval or notice in the chat. `tool` is the command an approval is for;
+ * with `talking`, Y and X belong to the recording, so an approval does not show them.
  * Re-rendered only when its own item changes: unchanged items keep their objects across polls.
  */
-export const Item = memo(function Item({ t, item, tool, onAnswer }: { t: T; item: ChatItem; tool?: Tool; onAnswer: (request: string, allow: boolean) => void }) {
+export const Item = memo(function Item({ t, item, tool, talking, onAnswer }: { t: T; item: ChatItem; tool?: Tool; talking?: boolean; onAnswer: (request: string, allow: boolean) => void }) {
   switch (item.kind) {
     case "user":
       return <Focusable className="dsh-msg" onActivate={() => undefined} style={{ alignSelf: "flex-end", maxWidth: "88%", background: "rgba(26,159,255,.18)", border: "1px solid rgba(124,196,255,.25)", borderRadius: 10, padding: "6px 10px", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
@@ -73,15 +78,18 @@ export const Item = memo(function Item({ t, item, tool, onAnswer }: { t: T; item
         const label = item.state === "allowed" ? t("chatAllowed") : item.state === "rejected" ? t("chatRejected") : t("chatExpired");
         return <div style={{ fontSize: 12, color: colors.muted }}>{t("chatApprove")} · {label}</div>;
       }
+      const request = item.input || tool?.input || tool?.title;
       return <div style={{ border: "1px solid rgba(245,185,66,.45)", background: "rgba(245,185,66,.08)", borderRadius: 4, padding: "8px 10px", display: "flex", flexDirection: "column", gap: 6 }}>
         <div style={{ color: colors.warning, fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}>
           <Icon size={15}><path d="M8 13V5a1.5 1.5 0 0 1 3 0v6M11 11V4a1.5 1.5 0 0 1 3 0v7M14 11V5.5a1.5 1.5 0 0 1 3 0V14a7 7 0 0 1-7 7h-.5A6.5 6.5 0 0 1 4 15.5V11a1.5 1.5 0 0 1 3 0v3" /></Icon>
           {t("chatApprove")}
         </div>
-        {tool && <code style={{ ...mono, fontSize: 12, background: "rgba(0,0,0,.35)", borderRadius: 3, padding: "4px 6px", color: colors.soft, overflowWrap: "anywhere" }}>{tool.input || tool.title}</code>}
+        {request && <code style={{ ...mono, fontSize: 12, background: "rgba(0,0,0,.35)", borderRadius: 3, padding: "4px 6px", color: colors.soft, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{request}</code>}
+        {!!item.cut && <div style={{ fontSize: 12, color: colors.warning }}>{t("chatApproveCut", { count: String(item.cut) })}</div>}
+        {request && request.length > LONG_REQUEST && <div style={{ fontSize: 12, color: colors.warning }}>{t("chatApproveLong")}</div>}
         <Focusable flow-children="horizontal" style={{ display: "flex", gap: 6 }}>
-          <DialogButton className="dsh-btn" style={{ flex: 1, minWidth: 0, height: 34, padding: 0, background: colors.soft, color: "#0e141b", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }} onClick={() => onAnswer(item.request, true)}><Glyph letter="Y" dark size={16} />{t("chatAllow")}</DialogButton>
-          <DialogButton className="dsh-btn" style={{ flex: 1, minWidth: 0, height: 34, padding: 0, background: colors.button, color: colors.text, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }} onClick={() => onAnswer(item.request, false)}><Glyph letter="X" size={16} />{t("chatReject")}</DialogButton>
+          <DialogButton className="dsh-btn" style={{ flex: 1, minWidth: 0, height: 34, padding: 0, background: colors.soft, color: "#0e141b", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }} onClick={() => onAnswer(item.request, true)}>{!talking && <Glyph letter="Y" dark size={16} />}{t("chatAllow")}</DialogButton>
+          <DialogButton className="dsh-btn" style={{ flex: 1, minWidth: 0, height: 34, padding: 0, background: colors.button, color: colors.text, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }} onClick={() => onAnswer(item.request, false)}>{!talking && <Glyph letter="X" size={16} />}{t("chatReject")}</DialogButton>
         </Focusable>
       </div>;
     }
@@ -89,7 +97,9 @@ export const Item = memo(function Item({ t, item, tool, onAnswer }: { t: T; item
       const key = `chatNotice${capitalize(item.code)}` as Parameters<T>[0];
       const text = t(key, { detail: item.text });
       const tone = item.code === "error" || item.code === "exited" ? colors.danger : item.code === "end_turn" ? colors.dim : colors.muted;
-      return <div style={{ fontSize: 12, color: tone, overflowWrap: "anywhere" }}>{text === key ? item.code : text}</div>;
+      const unit = t("tenThousand");
+      const tokens = item.tokens && t("chatTokens", { total: tokenCount(item.tokens.total, unit), cached: tokenCount(item.tokens.cached, unit) });
+      return <div style={{ fontSize: 12, color: tone, overflowWrap: "anywhere" }}>{text === key ? item.code : text}{tokens && <span style={{ color: colors.dim }}> · {tokens}</span>}</div>;
     }
     default:
       return null;

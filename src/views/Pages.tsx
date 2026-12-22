@@ -3,8 +3,9 @@ import { Focusable, ModalRoot, Navigation, showModal, SidebarNavigation, Toggle 
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { AUTHOR_AVATAR } from "../data/avatar";
 import {
-  clearActivity, getSettings, getStatus, listProviders, Permission, ProviderInfo, RuntimeStatus, saveSettings, Settings,
+  chatClear, clearActivity, getSettings, getStatus, listProviders, Permission, ProviderInfo, RuntimeStatus, saveSettings, Settings,
 } from "../utils/backend";
+import { errorText } from "../utils/chat";
 import { getLanguage, PLUGIN_NAME, useT } from "../utils/i18n";
 import { readmeUrl } from "../utils/readme";
 import { openSetupForProvider, openSetupFromStart, settingsPageRoute } from "../utils/routes";
@@ -232,6 +233,10 @@ function SafetyPage({ t, settings, onChange }: { t: T; settings: Settings; onCha
     await clearActivity();
     toaster.toast({ title: PLUGIN_NAME, body: t("activityCleared") });
   };
+  const clearChats = async () => {
+    const result = await chatClear();
+    toaster.toast({ title: PLUGIN_NAME, body: result.ok ? t("clearChatsDone") : errorText(t, result), critical: !result.ok });
+  };
 
   return <div style={{ padding: "0 8px 16px 0" }}>
     <SectionTitle first>{t("sectionApproval")}</SectionTitle>
@@ -251,8 +256,24 @@ function SafetyPage({ t, settings, onChange }: { t: T; settings: Settings; onCha
         {settings.record_activity && <Button onClick={() => { void clear(); }}>{t("activityClear")}</Button>}
         <Toggle value={settings.record_activity} onChange={value => onChange({ record_activity: value })} />
       </Row>
+      <Row title={t("clearChats")} description={t("clearChatsDesc")}>
+        <Button onClick={() => showModal(<ClearChatsModal t={t} onConfirm={() => { void clearChats(); }} />)}>{t("clearChatsAll")}</Button>
+      </Row>
     </RowGroup>
   </div>;
+}
+
+function ClearChatsModal({ t, onConfirm, closeModal }: { t: T; onConfirm: () => void; closeModal?: () => void }) {
+  return <ModalRoot closeModal={closeModal} className="dsh-dialog">
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={{ fontSize: 22, fontWeight: 700, color: colors.text }}>{t("clearChatsTitle")}</div>
+      <div style={{ fontSize: 14, color: colors.muted }}>{t("clearChatsBody")}</div>
+      <Focusable flow-children="row" style={{ display: "flex", gap: 8, justifyContent: "flex-end", paddingTop: 4 }}>
+        <Button onClick={closeModal}>{t("cancel")}</Button>
+        <Button style={{ background: colors.danger }} onClick={() => { onConfirm(); closeModal?.(); }}>{t("clearChatsAll")}</Button>
+      </Focusable>
+    </div>
+  </ModalRoot>;
 }
 
 /**

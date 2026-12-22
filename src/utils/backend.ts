@@ -135,8 +135,10 @@ export type ChatItem =
   | { kind: "user"; text: string; files?: string[] }
   | { kind: "assistant" | "thought"; id: string | null; text: string }
   | { kind: "tool"; id: string; title: string; input: string; status: string; output: string; background?: boolean }
-  | { kind: "permission"; request: string; tool: string | null; state: "pending" | "allowed" | "rejected" | "cancelled" }
-  | { kind: "notice"; code: string; text: string };
+  /** `input` is the whole request while it waits for an answer; `cut` is how many characters it lacks. */
+  | { kind: "permission"; request: string; tool: string | null; state: "pending" | "allowed" | "rejected" | "cancelled"; input?: string; cut?: number }
+  /** `tokens` is what the turn this notice ended used. */
+  | { kind: "notice"; code: string; text: string; tokens?: { total: number; cached: number } };
 
 export type ChatSnapshot =
   | { version: number; unchanged: true }
@@ -144,16 +146,25 @@ export type ChatSnapshot =
   // are unchanged since the version the poll sent.
   | { version: number; unchanged?: false; busy: boolean; title: string; items: ChatItem[]; from?: number; usage: { used: number; size: number } | null; model: string; preset: Permission; starred: boolean;
       /** When the running turn was sent, in seconds since the epoch; null while idle. */
-      started: number | null };
+      started: number | null;
+      /** What was added during the running turn, sent when it ends; `failed` when it could not be. */
+      queued: QueuedMessage | null };
+
+export interface QueuedMessage { text: string; files: string[]; failed: boolean }
 
 export const chatList = callable<[], ChatResult<ChatMeta[]>>("chat_list");
 export const chatNew = callable<[], ChatResult<ChatMeta>>("chat_new");
 export const chatSnapshot = callable<[sessionId: string, version: number], ChatResult<ChatSnapshot>>("chat_snapshot");
 /** Starts dsh and loads the chat in the background, so the first send has nothing to wait for. */
 export const chatPrepare = callable<[sessionId: string], ChatResult<null>>("chat_prepare");
+/** Sends a message; while a turn runs it is queued for the end of it. */
 export const chatSend = callable<[sessionId: string, text: string, files: string[]], ChatResult<{ version: number }>>("chat_send");
+/** Takes back the queued message, to drop it or send it again. */
+export const chatUnqueue = callable<[sessionId: string], ChatResult<QueuedMessage | null>>("chat_unqueue");
 export const chatUpdate = callable<[sessionId: string, changes: { title?: string; starred?: boolean }], ChatResult<ChatMeta>>("chat_update");
 export const chatDelete = callable<[sessionId: string], ChatResult<null>>("chat_delete");
+/** Deletes every chat, dsh's records of them and their screenshots. */
+export const chatClear = callable<[], ChatResult<null>>("chat_clear");
 /** The panel closed: stops dsh now, or after the running turn, to free its memory. */
 export const chatRelease = callable<[], ChatResult<null>>("chat_release");
 export const chatCancel = callable<[sessionId: string], ChatResult<null>>("chat_cancel");

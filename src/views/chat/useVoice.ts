@@ -18,12 +18,14 @@ type Options = {
   /** A turn is running or a message is on its way: talking waits. */
   blocked: boolean;
   send: (text: string) => Promise<void>;
+  /** Words from a recording the closing panel ended: kept, not sent. */
+  keep: (text: string) => void;
   /** Voice problems ("didn't catch that") show briefly above the talk button, not in the chat. */
   notify: (text: string | null) => void;
 };
 
 /** Push-to-talk: talk() starts listening, talk() again sends the words, discard() drops them. */
-export function useVoice({ t, liveText, language, blocked, send, notify }: Options) {
+export function useVoice({ t, liveText, language, blocked, send, keep, notify }: Options) {
   const [voice, setVoice] = useState<VoiceState>("idle");
   // The recording's start; the bar's clock and waveform tick in LiveWaveform, not here,
   // so the chat does not re-render with them.
@@ -31,6 +33,7 @@ export function useVoice({ t, liveText, language, blocked, send, notify }: Optio
   // Words heard so far while recording, when live voice text is on.
   const [heard, setHeard] = useState("");
   const recording = useRef(false);
+  const away = useRef(false);
 
   // Live voice text: ask again only after each answer, so one preview runs at a time.
   useEffect(() => {
@@ -47,8 +50,21 @@ export function useVoice({ t, liveText, language, blocked, send, notify }: Optio
     return () => { active = false; clearTimeout(timer); };
   }, [voice, liveText]);
 
-  // Leaving the panel drops an unfinished recording; nothing is kept.
-  useEffect(() => () => { if (recording.current) void voiceCancel(); }, []);
+  // The microphone never stays on behind a closed panel, and the player has not sent the
+  // words yet. In a game the panel is only hidden, so Chat calls this then too.
+  const leave = async () => {
+    away.current = true;
+    if (!recording.current) return;
+    recording.current = false;
+    setVoice("recognizing");
+    const result = await voiceStop().catch(() => null);
+    reset();
+    if (result?.ok && result.value.trim()) keep(result.value.trim());
+  };
+  const comeBack = () => { away.current = false; };
+  const leaveRef = useRef(leave);
+  leaveRef.current = leave;
+  useEffect(() => () => { void leaveRef.current(); }, []);
 
   const reset = () => {
     setVoice("idle");
@@ -66,6 +82,7 @@ export function useVoice({ t, liveText, language, blocked, send, notify }: Optio
         notify(started.error === "not_installed" ? t("voiceUnavailable") : errorText(t, started, "voiceError"));
         return;
       }
+      if (away.current) { void voiceCancel(); return; }
       recording.current = true;
       setHeard("");
       setRecordSince(Date.now());
@@ -98,5 +115,5 @@ export function useVoice({ t, liveText, language, blocked, send, notify }: Optio
     return () => clearTimeout(timer);
   }, [voice, recordSince]);
 
-  return { voice, heard, recordSince, talk, discard };
+  return { voice, heard, recordSince, talk, discard, leave, comeBack };
 }

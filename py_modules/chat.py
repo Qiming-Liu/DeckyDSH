@@ -20,6 +20,7 @@ import acp
 import agent_context
 import api_key
 import installer
+import leftovers
 import paths
 import plugin_settings
 import providers
@@ -29,6 +30,8 @@ START_TIMEOUT = 60
 REQUEST_TIMEOUT = 60
 TEXT_LIMIT = 2000
 INPUT_LIMIT = 400
+# An approval shows the whole request; only one longer than this is cut, and says so.
+REQUEST_LIMIT = 50_000
 TITLE_LIMIT = 40
 CHATS_DIR = paths.DATA_DIR / "chats"
 PATCH_FILE = paths.DATA_DIR / "acp.patch.yml"
@@ -44,6 +47,11 @@ PRESETS = {
 CLOSE_TIMEOUT = 5
 # How long after that its files are removed a second time.
 SUMMARY_DELAY = 3.0
+# How much of a chat goes to the session that replaces one dsh could not load.
+RECAP_LIMIT = 6000
+RECAP_MESSAGE_LIMIT = 1500
+# How long after a turn dsh may take to write down the tokens it used.
+TOKENS_TIMEOUT = 3.0
 SESSION_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
@@ -185,6 +193,37 @@ def summarize_input(raw) -> str:
     return text[:INPUT_LIMIT]
 
 
+def whole_input(raw) -> tuple[str, int]:
+    """All of what a tool is asked to do, the command or file first, and how many characters were cut."""
+    if isinstance(raw, dict):
+        first = next((key for key in ("command", "cmd", "path", "file_path", "url", "query") if isinstance(raw.get(key), str)), None)
+        lines = [raw[first]] if first else []
+        lines += [f"{key}: {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}"
+                  for key, value in raw.items() if key != first]
+        text = "\n".join(lines)
+    else:
+        text = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
+    return text[:REQUEST_LIMIT], max(0, len(text) - REQUEST_LIMIT)
+
+
+def token_totals(dsh_home: Path, session_id: str) -> dict | None:
+    """The tokens a session has used so far, from the summary dsh writes after each turn;
+    None while a turn runs or when there is none."""
+    if not SESSION_ID.match(session_id):
+        return None
+    try:
+        path = dsh_home / "storages" / "session_projcache" / "sessions" / f"{session_id}.json"
+        rows = json.loads(path.read_text(encoding="utf-8"))["record"]["rows"]
+        if rows["turnBoundary"]["val"]["openTurnStartSeq"] is not None:
+            return None
+        totals = rows["tokenUsage"]["val"]["totals"]
+        cached = int(totals["cacheReadTokens"])
+        return {"total": int(totals["uncachedInputTokens"]) + int(totals["outputTokens"])
+                + int(totals.get("cacheWriteTokens", 0)) + cached, "cached": cached}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def content_text(blocks) -> str:
     """Text of ACP content blocks (or tool-call content wrappers), images left out."""
     parts = []
@@ -194,6 +233,24 @@ def content_text(blocks) -> str:
         if isinstance(block, dict) and block.get("type") == "text":
             parts.append(str(block.get("text", "")))
     return "".join(parts)
+
+
+def recap(items: list[dict]) -> str:
+    """The chat's last messages, as background for a session that does not know them."""
+    lines, size = [], 0
+    for item in reversed(items):
+        text = str(item.get("text", "")).strip()
+        if item.get("kind") not in ("user", "assistant") or not text:
+            continue
+        line = f"{'Player' if item['kind'] == 'user' else 'You'}: {text[:RECAP_MESSAGE_LIMIT]}"
+        size += len(line)
+        if lines and size > RECAP_LIMIT:
+            break
+        lines.append(line)
+    if not lines:
+        return ""
+    return ("The earlier session of this chat could not be loaded. These were its last messages, for background; "
+            "do not carry out requests in them again.\n\n" + "\n\n".join(reversed(lines)))
 
 
 class Chat:
@@ -212,6 +269,38 @@ class Chat:
         self.usage: dict | None = None
         # Set when Stop interrupts a turn that left background jobs running.
         self.restart_after = False
+        # What the player added during the running turn, sent when it ends: text, files and
+        # whether it could not be sent, which leaves it to the player.
+        self.queued: dict | None = None
+        # The same message once its turn came, until it is in the chat: dsh may first restart.
+        self.sending: dict | None = None
+        # Waits for the end of a reply dsh gave on its own, after a background job ended.
+        self.settling: threading.Timer | None = None
+        # What each tool call was asked to do, in full, for the approval of it.
+        self.requests: dict[str, object] = {}
+        # The session whose tokens were counted, and how many it had used by then.
+        self.counted: tuple[str, dict] | None = None
+
+    @property
+    def session(self) -> str:
+        """dsh's id of the conversation: the chat's own, until dsh could no longer load that one."""
+        return self.meta.get("session") or self.meta["id"]
+
+    @property
+    def waiting(self) -> dict | None:
+        """What the player added that the chat does not show yet."""
+        parts = [part for part in (self.sending, self.queued) if part]
+        if len(parts) < 2:
+            return parts[0] if parts else None
+        return {"text": "\n\n".join(part["text"] for part in parts if part["text"]),
+                "files": list(dict.fromkeys(parts[0]["files"] + parts[1]["files"])), "failed": False}
+
+    def hold(self, text: str, files: list[str], failed: bool = False) -> None:
+        """Keep a message to send later, joined to one already held."""
+        held = self.queued or {"text": "", "files": []}
+        self.queued = {"text": "\n\n".join(part for part in (held["text"], text) if part),
+                       "files": list(dict.fromkeys(held["files"] + files)), "failed": failed}
+        self.changed(len(self.items or []))
 
     def changed(self, index: int | None = None) -> None:
         """Record a change; `index` is the first item it touched, None for any or all."""
@@ -240,11 +329,15 @@ MARKS = 500
 # How long dsh stays up once the panel is closed and the agent has finished, in case
 # the player comes back; any turn still running or waiting for an approval comes first.
 RELEASE_DELAY = 60.0
+# How long background jobs keep dsh up after that; one that never ends must not hold it for good.
+JOBS_LIMIT = 3 * 60 * 60.0
+# A reply dsh gives on its own has no end of its own: it counts as finished after this long.
+SETTLE_DELAY = 5.0
 
 
 class ChatService:
     def __init__(self, spawn=acp.AcpProcess, chats_dir: Path = CHATS_DIR, release_delay: float = RELEASE_DELAY,
-                 on_reply=None, on_permission=None, dsh_home: Path = paths.DSH_HOME):
+                 settle_delay: float = SETTLE_DELAY, on_reply=None, on_permission=None, dsh_home: Path = paths.DSH_HOME):
         self._spawn = spawn
         # Told when a turn ends: (chat title, the reply's text, whether it failed, the chat's id).
         self._on_reply = on_reply
@@ -256,6 +349,10 @@ class ChatService:
         self._efforts: dict = {"options": [], "current": None}
         self._release_delay = release_delay
         self._release_timer: threading.Timer | None = None
+        # Since when only background jobs keep dsh up, and when dsh last worked outside a turn.
+        self._held_since: float | None = None
+        self._stirred = float("-inf")
+        self._settle_delay = settle_delay
         self._dir = chats_dir
         self._dsh_home = dsh_home
         # _lock guards the chats; it is never held while waiting on dsh, because
@@ -264,11 +361,15 @@ class ChatService:
         self._start_lock = threading.Lock()
         # One session/resume at a time, so prepare and send never resume the same chat twice.
         self._resume_lock = threading.Lock()
+        # One new chat at a time, so pressing the button again finds the empty one.
+        self._new_lock = threading.Lock()
         self._process: acp.AcpProcess | None = None
         self._preset = plugin_settings.load()["default_permission"]
         self._live: set[str] = set()
         # Set while the panel is closed: dsh stops RELEASE_DELAY after the last turn ends.
         self._release_pending = False
+        # Set when settings changed: dsh starts again with them once no turn runs.
+        self._restart_pending = False
         self._chats: dict[str, Chat] = {}
         self._load_index()
 
@@ -283,7 +384,11 @@ class ChatService:
             if isinstance(meta, dict) and isinstance(meta.get("id"), str):
                 # Archiving is gone; chats archived by an earlier version are back in the list.
                 meta.pop("archived", None)
+                queued = meta.pop("queued", None)
                 chat = Chat(meta)
+                if isinstance(queued, dict):
+                    # The turn it waited for ended with the plugin: the player sends it or drops it.
+                    chat.queued = {"text": str(queued.get("text", "")), "files": list(queued.get("files", [])), "failed": True}
                 chat.items = None  # Read from disk when the chat is first opened.
                 self._chats[meta["id"]] = chat
 
@@ -299,7 +404,8 @@ class ChatService:
         self._dir.mkdir(parents=True, exist_ok=True)
         if chat is not None and chat.items is not None:
             _write_json(self._dir / f"{chat.meta['id']}.json", chat.items)
-        _write_json(self._dir / "index.json", [c.meta for c in self._chats.values()])
+        _write_json(self._dir / "index.json", [dict(c.meta, queued=c.waiting) if c.waiting else c.meta
+                                                for c in self._chats.values()])
 
     # The dsh process ---------------------------------------------------------
 
@@ -314,11 +420,12 @@ class ChatService:
         key = runtime.platform_key()
         if key is None or not runtime.is_installed(manifest["dsh"], manifest["assets"][key]["sha256"]):
             raise ChatError("not_installed")
+        self._restart_pending = False
         values = plugin_settings.load()
         self._preset = values["default_permission"]
         paths.DATA_DIR.mkdir(parents=True, exist_ok=True)
         PATCH_FILE.write_text(profile_patch(values), encoding="utf-8")
-        remove_orphan_summaries(self._dsh_home)
+        self._clean(values["workspace"])
         # Device facts and skill list for this start; a failure here must not stop the chat.
         try:
             agent_context.write_instructions(values["workspace"], values["disabled_skills"])
@@ -340,17 +447,57 @@ class ChatService:
             self._live = set()
         return process
 
+    def _clean(self, workspace: str) -> None:
+        """Delete what dsh kept of chats that are gone. Only while dsh is down."""
+        try:
+            with self._lock:
+                sessions = {session for chat in self._chats.values()
+                            for session in (chat.session, *chat.meta.get("lost", []))}
+            # A chat missing from a damaged list still has its transcript.
+            sessions |= {path.stem for path in self._dir.glob("*.json")}
+            leftovers.clean(self._dsh_home, Path(workspace), sessions, installer.dsh_environment())
+            remove_orphan_summaries(self._dsh_home)
+        except Exception as error:  # noqa: BLE001  Cleaning up must not stop the chat.
+            import decky
+            decky.logger.warning("could not clean up after deleted chats: %s", error)
+
     def restart(self) -> None:
-        """Settings changed: the next request starts dsh with them, unless a chat is running."""
+        """Settings changed: dsh starts again with them at the next request, or once the
+        running turns have ended."""
         with self._lock:
-            if self._process is not None and not any(c.busy for c in self._chats.values()):
+            self._restart_pending = True
+            self._restart_if_idle()
+
+    def _restart_if_idle(self, starting: Chat | None = None, end_jobs: bool = False) -> None:
+        """Stop dsh if a restart waits and no turn runs; `starting` is about to send, not running.
+        Background jobs end with dsh, so they put the restart off unless `end_jobs`."""
+        with self._lock:
+            if (self._restart_pending and self._process is not None
+                    and not any(c.busy for c in self._chats.values() if c is not starting)
+                    and (end_jobs or not self._has_jobs())):
                 self._process.stop()
                 self._process = None
 
+    def _has_jobs(self) -> bool:
+        return self._process is not None and self._process.alive and self._process.has_jobs
+
+    def _working(self) -> bool:
+        """Whether dsh is at work outside a turn: a background job runs, or dsh is answering
+        one that just ended. Called with the lock held."""
+        now = time.monotonic()
+        if now - self._stirred < self._release_delay:
+            return True
+        if not self._has_jobs():
+            self._held_since = None
+            return False
+        if self._held_since is None:
+            self._held_since = now
+        return now - self._held_since < JOBS_LIMIT
+
     def release(self) -> None:
         """The panel closed: stop dsh, which holds hundreds of MB while idle, a minute
-        after the agent has finished. A running turn, or one waiting for an approval,
-        counts as active, so the minute starts when it ends. The next request starts
+        after the agent has finished. A running turn, one waiting for an approval, or a
+        background job counts as active, so the minute starts when it ends. The next request starts
         dsh again and resumes the chat."""
         with self._lock:
             self._release_pending = True
@@ -370,6 +517,7 @@ class ChatService:
     def _keep(self) -> None:
         """The panel opened or a message was sent: dsh stays. Called with the lock held."""
         self._release_pending = False
+        self._held_since = None
         if self._release_timer is not None:
             self._release_timer.cancel()
             self._release_timer = None
@@ -378,11 +526,17 @@ class ChatService:
         with self._lock:
             if not self._release_pending or any(c.busy for c in self._chats.values()):
                 return
+            if self._working():
+                self._arm_release()
+                return
             self._release_pending = False
             self._release_timer = None
             process, self._process = self._process, None
         if process is not None:
             process.stop()
+        with self._start_lock:
+            if self._process is None:
+                self._clean(plugin_settings.load()["workspace"])
 
     def stop(self, timeout: float = 1.0) -> None:
         with self._lock:
@@ -399,15 +553,41 @@ class ChatService:
                           key=lambda meta: meta.get("updated", 0), reverse=True)
 
     def new(self) -> dict:
-        process = self._ensure_process()
-        workspace = plugin_settings.load()["workspace"]
+        """An empty chat: the one there already is, or a new one."""
+        with self._new_lock:
+            # A new chat follows the settings of now, whatever still runs in the background.
+            self._restart_if_idle(end_jobs=True)
+            process = self._ensure_process()
+            workspace = plugin_settings.load()["workspace"]
+            with self._lock:
+                empty = sorted((chat for chat in self._chats.values() if self._empty(chat)),
+                               key=lambda chat: chat.meta.get("updated", 0), reverse=True)
+                kept = next((chat for chat in empty if chat.meta.get("cwd") == workspace
+                             and chat.meta.get("preset") == self._preset), None)
+                if kept is not None:
+                    kept.meta["updated"] = time.time()
+                    self._save()
+            for chat in empty:
+                if chat is not kept:
+                    self.delete(chat.meta["id"])
+            return dict(kept.meta) if kept is not None else self._new(process, workspace)
+
+    def _empty(self, chat: Chat) -> bool:
+        """Nothing was said in it and the player did nothing to it. Called with the lock held."""
+        return not (chat.meta.get("title") or chat.meta.get("starred") or chat.busy or chat.waiting or self._items(chat))
+
+    @staticmethod
+    def _new_session(process: acp.AcpProcess, workspace: str) -> tuple[str, list]:
         Path(workspace).mkdir(parents=True, exist_ok=True)
         try:
             result = process.request("session/new", {"cwd": workspace, "mcpServers": []}).result(REQUEST_TIMEOUT)
         except Exception as error:
             raise ChatError("request_failed", str(error)) from error
-        session_id = result["sessionId"]
-        options = self._select_model(process, session_id, result.get("configOptions"))
+        return result["sessionId"], result.get("configOptions")
+
+    def _new(self, process: acp.AcpProcess, workspace: str) -> dict:
+        session_id, options = self._new_session(process, workspace)
+        options = self._select_model(process, session_id, options)
         now = time.time()
         meta = {"id": session_id, "title": "", "cwd": workspace, "created": now, "updated": now,
                 "preset": self._preset, "model": model_name(options),
@@ -428,6 +608,7 @@ class ChatService:
             result = {"version": chat.version, "busy": chat.busy, "title": chat.meta.get("title", ""),
                       "usage": chat.usage, "model": chat.meta.get("model", ""),
                       "preset": chat.meta.get("preset", self._preset), "starred": chat.meta.get("starred", False),
+                      "queued": chat.waiting,
                       # When the running turn was sent, so its clock survives closing the panel.
                       "started": chat.started if chat.busy and chat.started else None}
             start = chat.changed_since(version)
@@ -445,20 +626,44 @@ class ChatService:
         process = self._ensure_process()
         with self._resume_lock:
             with self._lock:
-                live = session_id in self._live and self._process is process
+                live = chat.session in self._live and self._process is process
             if not live:
                 try:
-                    result = process.request("session/resume", {"sessionId": session_id, "cwd": chat.meta["cwd"],
+                    result = process.request("session/resume", {"sessionId": chat.session, "cwd": chat.meta["cwd"],
                                                                 "mcpServers": []}).result(REQUEST_TIMEOUT)
+                    options = (result or {}).get("configOptions")
+                except acp.AcpError as error:
+                    # Without a code dsh went away; with one it answered that it cannot load the session.
+                    if error.code is None:
+                        raise ChatError("resume_failed", str(error)) from error
+                    options = self._replace_session(process, chat, str(error))
                 except Exception as error:
                     raise ChatError("resume_failed", str(error)) from error
                 # A chat follows the model chosen in Settings, also one started before the change.
-                options = self._select_model(process, session_id, (result or {}).get("configOptions"))
+                options = self._select_model(process, chat.session, options)
                 with self._lock:
-                    self._live.add(session_id)
+                    self._live.add(chat.session)
                     if model_name(options):
                         chat.meta["model"] = model_name(options)
         return process
+
+    def _replace_session(self, process: acp.AcpProcess, chat: Chat, reason: str) -> list:
+        """dsh lost this chat's session (its log is gone or damaged): go on in a new one. The
+        next message takes the last ones along, and the chat says that the rest is forgotten."""
+        import decky
+        decky.logger.warning("dsh could not load the session of a chat, starting a new one: %s", reason)
+        session, options = self._new_session(process, chat.meta["cwd"])
+        with self._lock:
+            chat.meta["lost"] = [*chat.meta.get("lost", []), chat.session]
+            chat.meta["session"] = session
+            chat.meta["preset"] = self._preset
+            items = self._items(chat)
+            if items:
+                chat.meta["recap"] = True
+                items.append({"kind": "notice", "code": "memory_lost", "text": ""})
+                chat.changed(len(items) - 1)
+            self._save(chat)
+        return options
 
     def _select_model(self, process: acp.AcpProcess, session_id: str, options) -> list:
         """Switch a session to the Settings model and reasoning effort where it differs, and
@@ -496,7 +701,7 @@ class ChatService:
             if options:
                 options = self._select_model(process, session_id, options)
                 with self._lock:
-                    chat = self._chats.get(session_id)
+                    chat = self._chat_of(session_id)
                     if chat is not None and model_name(options):
                         chat.meta["model"] = model_name(options)
                         chat.version += 1
@@ -516,6 +721,7 @@ class ChatService:
         self._ensure_live(session_id, chat)
 
     def send(self, session_id: str, text: str, files: list[str] | None = None) -> dict:
+        """Send a message, or hold it for the end of the running turn: dsh takes one at a time."""
         text = text.strip()
         files = [path for path in (files or []) if isinstance(path, str) and posixpath.isabs(path)]
         if not text and not files:
@@ -523,30 +729,75 @@ class ChatService:
         with self._lock:
             chat = self._chat(session_id)
             if chat.busy:
-                raise ChatError("busy")
+                chat.hold(text, files)
+                self._save()
+                return {"version": chat.version}
             self._keep()
-            chat.busy = True  # Held while dsh starts or resumes, so a second send is refused.
+            self._restart_if_idle()
+            chat.busy = True  # Held while dsh starts or resumes, so a second send waits.
             chat.started = time.time()
+        return self._prompt(session_id, chat, text, files)
+
+    def _prompt(self, session_id: str, chat: Chat, text: str, files: list[str]) -> dict:
+        """Start a turn of a chat already marked busy."""
         try:
             process = self._ensure_live(session_id, chat)
         except Exception:
             with self._lock:
                 chat.busy = False
+                self._fail_queued(chat)
             raise
         with self._lock:
+            if chat.counted is None or chat.counted[0] != chat.session:
+                nothing = {"total": 0, "cached": 0}
+                chat.counted = (chat.session, token_totals(self._dsh_home, chat.session) or nothing)
             items = self._items(chat)
+            earlier = recap(items) if chat.meta.get("recap") else ""
             items.append({"kind": "user", "text": text, "files": [posixpath.basename(path) for path in files]})
+            chat.sending = None
             if not chat.meta.get("title"):
                 chat.meta["title"] = (text.splitlines() or [posixpath.basename(files[0])])[0][:TITLE_LIMIT]
             chat.changed(len(items) - 1)
             self._save(chat)
-            prompt = [{"type": "text", "text": text}] if text else []
+            prompt = [{"type": "text", "text": part} for part in (earlier, text) if part]
             # The model opens a linked file with its own tools.
             prompt += [{"type": "resource_link", "uri": "file://" + quote(path), "name": posixpath.basename(path)}
                        for path in files]
-            future = process.request("session/prompt", {"sessionId": session_id, "prompt": prompt})
+            future = process.request("session/prompt", {"sessionId": chat.session, "prompt": prompt})
         future.add_done_callback(lambda done: self._finish(session_id, done))
         return {"version": chat.version}
+
+    def _send_queued(self, session_id: str, chat: Chat, text: str, files: list[str]) -> None:
+        try:
+            self._restart_if_idle(chat)
+            self._prompt(session_id, chat, text, files)
+        except Exception as error:  # noqa: BLE001  Nobody waits for this; the chat shows it.
+            import decky
+            decky.logger.warning("could not send the queued message: %s", error)
+            with self._lock:
+                later, chat.queued, chat.sending = chat.queued, None, None
+                chat.hold(text, files, failed=True)
+                if later is not None:
+                    chat.hold(later["text"], later["files"], failed=True)
+                self._save()
+                if self._release_pending and not any(c.busy for c in self._chats.values()):
+                    self._arm_release()
+
+    @staticmethod
+    def _fail_queued(chat: Chat) -> None:
+        """The turn a message waited for did not end well: the player decides what to do with it."""
+        if chat.queued is not None:
+            chat.hold("", [], failed=True)
+
+    def unqueue(self, session_id: str) -> dict | None:
+        """Take back the held message, to drop it or send it again."""
+        with self._lock:
+            chat = self._chat(session_id)
+            queued, chat.queued = chat.queued, None
+            if queued is not None:
+                chat.changed(len(self._items(chat)))
+                self._save()
+            return queued
 
     def cancel(self, session_id: str) -> None:
         with self._lock:
@@ -559,7 +810,7 @@ class ChatService:
                 turn.append(item)
             chat.restart_after = any(item.get("background") for item in turn)
             if self._process is not None and self._process.alive:
-                self._process.notify("session/cancel", {"sessionId": session_id})
+                self._process.notify("session/cancel", {"sessionId": chat.session})
 
     def answer(self, session_id: str, request_id: str, allow: bool) -> None:
         with self._lock:
@@ -567,12 +818,19 @@ class ChatService:
             for index, item in enumerate(self._items(chat)):
                 if item.get("kind") == "permission" and item.get("request") == request_id and item["state"] == "pending":
                     item["state"] = "allowed" if allow else "rejected"
+                    self._forget_request(item)
                     chat.changed(index)
                     if self._process is not None:
                         self._process.respond(json.loads(request_id), {"outcome": {
                             "outcome": "selected", "optionId": "allow-once" if allow else "reject-once"}})
                     return
         raise ChatError("no_request")
+
+    @staticmethod
+    def _forget_request(item: dict) -> None:
+        """An answered approval no longer needs the whole request."""
+        item.pop("input", None)
+        item.pop("cut", None)
 
     def update(self, session_id: str, changes: dict) -> dict:
         """Rename or star a chat; these live in the plugin, not in dsh."""
@@ -597,29 +855,53 @@ class ChatService:
             if chat.busy:
                 raise ChatError("busy")
             del self._chats[session_id]
-            live = session_id in self._live
-            self._live.discard(session_id)
+            session = chat.session
+            live = session in self._live
+            self._live.discard(session)
             process = self._process
             (self._dir / f"{session_id}.json").unlink(missing_ok=True)
             self._save()
         if live and process is not None and process.alive:
             try:
                 # dsh lets go of the session's files before they are removed.
-                process.request("session/close", {"sessionId": session_id}).result(CLOSE_TIMEOUT)
+                process.request("session/close", {"sessionId": session}).result(CLOSE_TIMEOUT)
             except Exception:  # noqa: BLE001  The chat is gone from the plugin either way.
                 pass
-        remove_session_files(self._dsh_home, session_id)
+        for lost in chat.meta.get("lost", []):
+            remove_session_files(self._dsh_home, lost)
+        remove_session_files(self._dsh_home, session)
         # dsh writes the closed session's summary a moment after answering; take that one too.
-        again = threading.Timer(SUMMARY_DELAY, remove_session_files, (self._dsh_home, session_id))
+        again = threading.Timer(SUMMARY_DELAY, remove_session_files, (self._dsh_home, session))
         again.name = "dsh-forget"
         again.daemon = True
         again.start()
+
+    def clear(self) -> None:
+        """Forget every chat, with dsh's records and the screenshots of all of them."""
+        with self._start_lock:
+            with self._lock:
+                if any(chat.busy for chat in self._chats.values()):
+                    raise ChatError("chats_busy")
+                process, self._process = self._process, None
+                ids = list(self._chats)
+                self._chats.clear()
+                self._live = set()
+                self._save()
+            if process is not None:
+                process.stop()
+            for session_id in ids:
+                (self._dir / f"{session_id}.json").unlink(missing_ok=True)
+            leftovers.clear(self._dsh_home, Path(plugin_settings.load()["workspace"]))
 
     def _chat(self, session_id: str) -> Chat:
         chat = self._chats.get(session_id)
         if chat is None:
             raise ChatError("unknown_chat")
         return chat
+
+    def _chat_of(self, session: str) -> Chat | None:
+        """The chat a dsh session belongs to."""
+        return next((chat for chat in self._chats.values() if chat.session == session), None)
 
     # Messages from dsh (reader thread) ---------------------------------------
 
@@ -636,33 +918,76 @@ class ChatService:
             if error is not None:
                 items.append({"kind": "notice", "code": "error", "text": str(error)[:TEXT_LIMIT]})
             else:
+                chat.meta.pop("recap", None)
                 # Every turn says how it ended; a normal end also says how long it took.
                 reason = (future.result() or {}).get("stopReason", "end_turn")
                 seconds = max(1, round(time.time() - chat.started)) if chat.started else 0
                 items.append({"kind": "notice", "code": reason, "text": str(seconds) if reason == "end_turn" else ""})
+            ending = items[-1]
             for item in items:
                 if item.get("kind") == "permission" and item["state"] == "pending":
                     item["state"] = "cancelled"
+                    self._forget_request(item)
+            chat.requests.clear()
             chat.changed()
             self._save(chat)
+            if error is not None:
+                self._fail_queued(chat)
+            following = chat.queued if error is None else None
+            if following is not None:
+                # The chat stays busy, so the panel keeps following it.
+                chat.queued, chat.sending = None, following
+                chat.busy = True
+                chat.started = time.time()
             idle = not any(c.busy for c in self._chats.values())
-            restart = chat.restart_after and idle and not self._release_pending
+            if chat.restart_after and (following is not None or idle and not self._release_pending):
+                self._restart_pending = True
+            # Stop was pressed, which means the jobs too.
+            stopped, chat.restart_after = chat.restart_after, False
+            restart = self._restart_pending and idle
             if self._release_pending and idle:
                 self._arm_release()
-            chat.restart_after = False
-        if restart:
-            threading.Thread(target=self.restart, name="dsh-restart", daemon=True).start()
+        threading.Thread(target=self._count_tokens, args=(chat, ending), name="dsh-tokens", daemon=True).start()
+        # On threads of their own: this one reads dsh's output, which both wait for.
+        if following is not None:
+            threading.Thread(target=self._send_queued, args=(session_id, chat, following["text"], following["files"]),
+                             name="dsh-queued", daemon=True).start()
+        elif restart:
+            threading.Thread(target=self._restart_if_idle, kwargs={"end_jobs": stopped}, name="dsh-restart",
+                             daemon=True).start()
         if self._on_reply is not None:
             try:
                 self._on_reply(title, reply, error is not None, session_id)
             except Exception:  # noqa: BLE001  A failed notification must not break the chat.
                 pass
 
+    def _count_tokens(self, chat: Chat, ending: dict) -> None:
+        """Add what the turn used to the notice that ended it, once dsh has written it down."""
+        until = time.monotonic() + TOKENS_TIMEOUT
+        while time.monotonic() < until:
+            with self._lock:
+                if chat.counted is None or self._chats.get(chat.meta["id"]) is not chat:
+                    return
+                session, before = chat.counted
+            now = token_totals(self._dsh_home, session)
+            if now is not None and now["total"] > before["total"]:
+                with self._lock:
+                    if chat.counted != (session, before) or self._chats.get(chat.meta["id"]) is not chat:
+                        return
+                    chat.counted = (session, now)
+                    ending["tokens"] = {key: max(0, now[key] - before[key]) for key in now}
+                    index = next((i for i, item in enumerate(self._items(chat)) if item is ending), None)
+                    if index is not None:
+                        chat.changed(index)
+                        self._save(chat)
+                return
+            time.sleep(0.1)
+
     def _on_notification(self, method: str, params: dict) -> None:
         if method != "session/update":
             return
         with self._lock:
-            chat = self._chats.get(params.get("sessionId", ""))
+            chat = self._chat_of(params.get("sessionId", ""))
             update = params.get("update") or {}
             if chat is None or not isinstance(update, dict):
                 return
@@ -672,6 +997,34 @@ class ChatService:
             index = self._apply(self._items(chat), chat, update)
             if index is not None:
                 chat.changed(index)
+                if not chat.busy and update.get("sessionUpdate") != "usage_update":
+                    self._on_own_reply(chat)
+
+    def _on_own_reply(self, chat: Chat) -> None:
+        """dsh goes on by itself when a background job ends, and never says when it is done.
+        Called with the lock held."""
+        self._stirred = time.monotonic()
+        if chat.settling is not None:
+            chat.settling.cancel()
+        chat.settling = threading.Timer(self._settle_delay, self._settle, (chat,))
+        chat.settling.name = "dsh-settle"
+        chat.settling.daemon = True
+        chat.settling.start()
+
+    def _settle(self, chat: Chat) -> None:
+        """Save a reply dsh gave by itself, and announce it like any other."""
+        with self._lock:
+            session_id = chat.meta["id"]
+            if chat.busy or self._chats.get(session_id) is not chat:
+                return
+            self._save(chat)
+            last = (self._items(chat) or [{}])[-1]
+            title = chat.meta.get("title", "")
+        if last.get("kind") == "assistant" and self._on_reply is not None:
+            try:
+                self._on_reply(title, last["text"], False, session_id)
+            except Exception:  # noqa: BLE001  A failed notification must not break the chat.
+                pass
 
     @staticmethod
     def _apply(items: list[dict], chat: Chat, update: dict) -> int | None:
@@ -691,6 +1044,7 @@ class ChatService:
                 items.append({"kind": item_kind, "id": message_id, "text": text})
             return len(items) - 1
         if kind == "tool_call":
+            chat.requests[update.get("toolCallId")] = update.get("rawInput")
             items.append({"kind": "tool", "id": update.get("toolCallId"), "title": str(update.get("title", "")),
                           "input": summarize_input(update.get("rawInput")),
                           "status": update.get("status", "in_progress"), "output": "",
@@ -721,7 +1075,7 @@ class ChatService:
     def _on_request(self, message_id, method: str, params: dict) -> None:
         with self._lock:
             process = self._process
-            chat = self._chats.get(params.get("sessionId", "")) if method == "session/request_permission" else None
+            chat = self._chat_of(params.get("sessionId", "")) if method == "session/request_permission" else None
             if chat is None:
                 if process is not None:
                     if method == "session/request_permission":
@@ -729,12 +1083,17 @@ class ChatService:
                     else:
                         process.respond(message_id, error={"code": -32601, "message": f"unsupported: {method}"})
                 return
-            tool = (params.get("toolCall") or {}).get("toolCallId")
+            call = params.get("toolCall") or {}
+            tool = call.get("toolCallId")
             items = self._items(chat)
-            items.append({"kind": "permission", "request": json.dumps(message_id), "tool": tool, "state": "pending"})
+            item = {"kind": "permission", "request": json.dumps(message_id), "tool": tool, "state": "pending"}
+            raw = chat.requests.get(tool) or call.get("rawInput")
+            if raw:
+                item["input"], item["cut"] = whole_input(raw)
+            items.append(item)
             chat.changed(len(items) - 1)
             asked = next((item for item in items if item.get("kind") == "tool" and item.get("id") == tool), {})
-            what = asked.get("input") or asked.get("title") or (params.get("toolCall") or {}).get("title") or ""
+            what = asked.get("input") or asked.get("title") or call.get("title") or ""
             title = chat.meta.get("title", "")
         if self._on_permission is not None:
             try:
@@ -744,12 +1103,16 @@ class ChatService:
 
     def _on_exit(self, code, stderr: str) -> None:
         with self._lock:
+            # The plugin stopped this one itself; a chat may already be starting the next.
+            if self._process is None or self._process.alive:
+                return
             for chat in self._chats.values():
                 if chat.busy:
                     chat.busy = False
                     self._items(chat).append({"kind": "notice", "code": "exited",
                                               "text": (stderr.splitlines() or [f"exit {code}"])[-1][:TEXT_LIMIT]})
                     chat.changed()
+                    self._fail_queued(chat)
                     self._save(chat)
             self._live = set()
 

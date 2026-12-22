@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { basename, blocks, contextUsed, errorText, minutes } from "../../src/utils/chat.ts";
+import { tokenCount } from "../../src/utils/format.ts";
 
 const tool = (id, status = "completed") => ({ kind: "tool", id, title: "run", input: "ls", status, output: "" });
 const thought = text => ({ kind: "thought", id: null, text });
@@ -45,4 +46,9 @@ test("a refusal uses its translation, or its detail when none exists", () => {
   assert.equal(errorText(t, { ok: false, error: "busy", detail: "raw" }), "Still working");
   assert.equal(errorText(t, { ok: false, error: "strange", detail: "raw detail" }), "raw detail");
   assert.equal(errorText(t, { ok: false, error: "busy", detail: "" }, "voiceError"), "");
+});
+
+test("token counts are short, in the unit the language counts in", () => {
+  assert.deepEqual([950, 1050, 25_873_194].map(count => tokenCount(count)), ["950", "1.1K", "25.9M"]);
+  assert.deepEqual([950, 12_300, 25_873_194].map(count => tokenCount(count, "万")), ["950", "1.2 万", "2587 万"]);
 });
