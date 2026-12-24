@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import os
 import signal
@@ -68,6 +69,11 @@ async def _chat_call(function, *args) -> dict:
     except chat.ChatError as error:
         decky.logger.warning("chat request failed (%s): %s", error.code, error)
         return {"ok": False, "error": error.code, "detail": str(error)[:300]}
+    except OSError as error:
+        # Without a text for its code, the player sees the detail.
+        code = "disk_full" if error.errno in (errno.ENOSPC, errno.EDQUOT) else "storage"
+        decky.logger.warning("chat request failed (%s): %s", code, error)
+        return {"ok": False, "error": code, "detail": str(error)[:300]}
 
 
 async def _voice_call(function, *args) -> dict:
@@ -194,8 +200,8 @@ class Plugin:
         _RECORDING[0] = values["record_activity"]
         if not values["record_activity"]:
             await asyncio.to_thread(ACTIVITY.clear)
-        # The model and reasoning effort switch the open chats in place; anything
-        # else needs dsh started again with the new settings.
+        # The model and reasoning effort switch the open chats in place where dsh offers
+        # them; anything else needs dsh started again with the new settings.
         if set(changes) <= {"provider", "model", "reasoning_effort"}:
             await asyncio.to_thread(CHAT.apply_model)
         else:

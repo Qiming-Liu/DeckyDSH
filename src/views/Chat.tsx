@@ -6,7 +6,7 @@ import {
   ChatSnapshot, chatSnapshot, chatUnqueue, chatUpdate, getSettings, Permission, saveSettings, Settings, takeScreenshot,
   testNotice, acknowledgeTestNotice,
 } from "../utils/backend";
-import { basename, blocks, contextUsed, copyText, errorText, Tool } from "../utils/chat";
+import { basename, blocks, contextUsed, copyText, errorText, refused, Tool } from "../utils/chat";
 import { onWantedChat, takeWantedChat } from "../utils/openChat";
 import { setPanelVisible } from "../utils/panel";
 import { PLUGIN_NAME, useT } from "../utils/i18n";
@@ -236,9 +236,9 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
 
   const openNew = async () => {
     setError(null);
-    const result = await chatNew();
+    const result = await chatNew().catch(refused);
     if (!result.ok) { setError(errorText(t, result)); return null; }
-    await loadList();
+    await loadList().catch(() => undefined);
     setCurrent(result.value.id);
     return result.value.id;
   };
@@ -268,7 +268,7 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
     };
     const id = current ?? await startChat();
     if (!id) { keep(null); return; }
-    const result = await chatSend(id, text, files);
+    const result = await chatSend(id, text, files).catch(refused);
     if (!result.ok) {
       keep(id);
       // The player may have switched chats while dsh was starting.
@@ -276,7 +276,7 @@ export default function Chat({ noKey }: { noKey?: boolean }) {
       return;
     }
     setFiles([]);
-    await refresh(id, true);
+    await refresh(id, true).catch(() => undefined);
     setSending(null);
     void loadList();
   };

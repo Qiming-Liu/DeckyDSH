@@ -1,4 +1,6 @@
+import asyncio
 import concurrent.futures
+import errno
 import json
 import os
 import shutil
@@ -13,6 +15,7 @@ import acp
 import agent_context
 import api_key
 import chat
+import main
 import paths
 import plugin_settings
 import providers
@@ -566,9 +569,54 @@ class ChatTest(unittest.TestCase):
         # A changed setting waits for the job too; a new chat, which must follow it, does not.
         self.service.restart()
         self.assertTrue(dsh.alive)
+        # dsh answers the job's end by itself and says nothing until the answer is whole.
         dsh.has_jobs = False
         time.sleep(0.2)
+        self.assertTrue(dsh.alive)
+        dsh.update(session, sessionUpdate="agent_message_chunk", messageId="m9", content={"type": "text", "text": "Copied."})
+        time.sleep(0.3)
         self.assertFalse(dsh.alive)
+
+    def test_an_answer_that_never_comes_does_not_hold_dsh_for_good(self):
+        session = self.start_chat()
+        self.service.send(session, "copy the game")
+        dsh = FakeDsh.instances[-1]
+        dsh.has_jobs = True
+        dsh.prompt().set_result({"stopReason": "end_turn"})
+        dsh.has_jobs = False
+        with unittest.mock.patch.object(chat, "ANSWER_LIMIT", 0.2):
+            self.service.release()
+            time.sleep(0.1)
+            self.assertTrue(dsh.alive)
+            time.sleep(0.4)
+        self.assertFalse(dsh.alive)
+
+    def test_an_approval_outside_a_turn_keeps_dsh_and_expires_with_it(self):
+        session = self.start_chat()
+        dsh = FakeDsh.instances[-1]
+        dsh.ask_client(7, "session/request_permission", {"sessionId": session, "toolCall": {"toolCallId": "t1"}})
+        self.service.release()
+        time.sleep(0.2)
+        self.assertTrue(dsh.alive)
+        with unittest.mock.patch.object(chat, "JOBS_LIMIT", 0.1):
+            time.sleep(0.3)
+        self.assertFalse(dsh.alive)
+        item = self.service.snapshot(session)["items"][-1]
+        self.assertEqual(item["state"], "cancelled")
+        with self.assertRaises(chat.ChatError):
+            self.service.answer(session, item["request"], True)
+        # One saved open by an earlier version is closed too.
+        (self.chats_dir / f"{session}.json").write_text(json.dumps([dict(item, state="pending")]), encoding="utf-8")
+        reopened = chat.ChatService(FakeDsh, self.chats_dir)
+        self.assertEqual(reopened.snapshot(session)["items"][-1]["state"], "cancelled")
+
+    def test_an_answer_dsh_no_longer_hears_is_not_shown_as_given(self):
+        session = self.start_chat()
+        dsh = FakeDsh.instances[-1]
+        dsh.ask_client(7, "session/request_permission", {"sessionId": session, "toolCall": {"toolCallId": "t1"}})
+        dsh.respond = unittest.mock.Mock(side_effect=BrokenPipeError)
+        self.service.answer(session, "7", True)
+        self.assertEqual(self.service.snapshot(session)["items"][-1]["state"], "cancelled")
 
     def test_a_new_chat_follows_changed_settings_even_while_a_job_runs(self):
         session = self.start_chat()
@@ -602,6 +650,50 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(heard, [("copy the game", "Copied.", False, session)])
         saved = json.loads((self.chats_dir / f"{session}.json").read_text(encoding="utf-8"))
         self.assertEqual(saved[-1]["text"], "Copied.")
+
+    def test_a_message_sent_after_the_panel_closed_still_lets_dsh_stop(self):
+        session = self.start_chat()
+        self.service.prepare(session)
+        self.service.release()
+        self.service.send(session, "hello")  # The words were still being recognized.
+        dsh = FakeDsh.instances[-1]
+        time.sleep(0.2)
+        self.assertTrue(dsh.alive)
+        dsh.prompt().set_result({"stopReason": "end_turn"})
+        self.join_release()
+        self.assertFalse(dsh.alive)
+        # So does one that starts dsh again.
+        self.service.send(session, "again")
+        self.assertIsNot(FakeDsh.instances[-1], dsh)
+        FakeDsh.instances[-1].prompt().set_result({"stopReason": "end_turn"})
+        self.join_release()
+        self.assertFalse(FakeDsh.instances[-1].alive)
+
+    def test_a_full_disk_leaves_the_chat_usable(self):
+        session = self.start_chat()
+        full = OSError(errno.ENOSPC, "No space left on device")
+        with unittest.mock.patch.object(chat, "_write_json", side_effect=full):
+            result = asyncio.run(main._chat_call(self.service.send, session, "free some space"))
+            self.assertEqual((result["ok"], result["error"]), (False, "disk_full"))
+        # The panel keeps the message to send again, so the chat does not have it.
+        snapshot = self.service.snapshot(session)
+        self.assertEqual((snapshot["busy"], snapshot["items"], snapshot["title"], self.prompts()), (False, [], "", []))
+        self.service.send(session, "one")
+        with unittest.mock.patch.object(chat, "_write_json", side_effect=full):
+            self.service.send(session, "two")
+            FakeDsh.instances[-1].prompt().set_result({"stopReason": "end_turn"})
+            self.join("dsh-queued")
+        snapshot = self.service.snapshot(session)
+        self.assertEqual((snapshot["busy"], snapshot["queued"]["text"], snapshot["queued"]["failed"]), (False, "two", True))
+        self.assertEqual([item["text"] for item in snapshot["items"] if item["kind"] == "user"], ["one"])
+        self.service.release()
+        self.join_release()
+        self.assertFalse(FakeDsh.instances[-1].alive)
+        # The same when dsh first has to start, which writes its files.
+        with unittest.mock.patch.object(Path, "write_text", side_effect=full):
+            result = asyncio.run(main._chat_call(self.service.send, session, "three"))
+        self.assertEqual((result["error"], self.service.snapshot(session)["busy"]), ("disk_full", False))
+        self.service.delete(session)
 
     def test_closing_the_panel_during_a_reply_stops_dsh_after_it(self):
         session = self.start_chat()
@@ -679,6 +771,63 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(chat.efforts(options), {"options": [{"value": "off", "name": "Off"}, {"value": "high", "name": "High"}],
                                                  "current": "high"})
         self.assertEqual(chat.efforts(options[:1]), {"options": [], "current": None})
+
+    def test_a_model_dsh_does_not_offer_needs_a_restart_which_waits_for_turns_and_jobs(self):
+        def option(*models):
+            return [{"id": "model", "currentValue": models[0], "options": [{"value": model, "name": model} for model in models]}]
+        flash, pro = '["deepseek-official","deepseek-flash"]', '["deepseek-official","deepseek-v4-pro"]'
+        session = self.start_chat()
+        dsh = FakeDsh.instances[-1]
+        self.service._options[session] = option(flash, pro)
+        switched = concurrent.futures.Future()
+        switched.set_result({"configOptions": option(pro, flash)})
+        with unittest.mock.patch.object(dsh, "request", return_value=switched) as request:
+            plugin_settings.save({"model": "deepseek-v4-pro"})
+            self.service.apply_model()
+        self.assertEqual(request.call_args.args[0], "session/set_config_option")
+        self.assertTrue(dsh.alive)
+        self.service.send(session, "copy the game")
+        plugin_settings.save({"provider": "openrouter", "model": "anthropic/claude-sonnet-4.5"})
+        self.service.apply_model()
+        self.assertTrue(dsh.alive)
+        dsh.has_jobs = True
+        dsh.prompt().set_result({"stopReason": "end_turn"})
+        self.join("dsh-restart")
+        self.start_chat()
+        self.assertTrue(dsh.alive)
+        dsh.has_jobs = False
+        dsh.update(session, sessionUpdate="agent_message_chunk", messageId="m9", content={"type": "text", "text": "Copied."})
+        time.sleep(0.2)
+        self.service.send(session, "thanks")
+        self.assertFalse(dsh.alive)
+        self.assertIn("provider: openrouter", chat.PATCH_FILE.read_text(encoding="utf-8"))
+
+    def test_a_model_chosen_while_no_chat_is_open_reaches_the_next_one(self):
+        self.service.delete(self.start_chat())
+        dsh = FakeDsh.instances[-1]
+        plugin_settings.save({"provider": "openrouter", "model": "openai/gpt-5"})
+        self.service.apply_model()
+        self.start_chat()
+        self.assertFalse(dsh.alive)
+        self.assertIn("provider: openrouter", chat.PATCH_FILE.read_text(encoding="utf-8"))
+
+    def test_dsh_knows_the_models_the_chats_are_on(self):
+        value = '["openrouter","anthropic/claude-sonnet-4.5"]'
+        session = self.start_chat()
+        options = [{"id": "model", "currentValue": value, "options": [{"value": value, "name": "Claude"}]}]
+        self.assertTrue(chat.note_model(self.service._chats[session].meta, options))
+        self.assertFalse(chat.note_model(self.service._chats[session].meta, options))
+        self.service.update(session, {"starred": True})
+        plugin_settings.save({"provider": "openrouter", "model": "openai/gpt-5"})
+        chat.ChatService(FakeDsh, self.chats_dir).prepare(session)
+        patch = chat.PATCH_FILE.read_text(encoding="utf-8")
+        self.assertIn('          - id: "openai/gpt-5"\n          - id: "anthropic/claude-sonnet-4.5"\n', patch)
+        plugin_settings.save({"provider": "deepseek", "model": "deepseek-flash"})
+        chat.ChatService(FakeDsh, self.chats_dir).prepare(session)
+        patch = chat.PATCH_FILE.read_text(encoding="utf-8")
+        self.assertIn('      openrouter:\n        apiKeyEnv: OPENROUTER_API_KEY\n        models:\n'
+                      '          - id: "anthropic/claude-sonnet-4.5"\n', patch)
+        self.assertIn("- id: acp\n  config:\n    provider: deepseek-official\n    model: deepseek-flash\n", patch)
 
     def test_new_chats_use_the_model_chosen_in_settings_flash_by_default(self):
         self.assertIn("    model: deepseek-flash\n", chat.profile_patch(dict(plugin_settings.DEFAULTS)))

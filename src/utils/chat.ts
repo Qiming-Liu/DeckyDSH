@@ -15,6 +15,11 @@ export function errorText(t: T, result: Extract<ChatResult<unknown>, { ok: false
   return text === key ? result.detail : text;
 }
 
+/** A request that failed outright (Decky's connection, an error the backend did not expect), as a refusal. */
+export function refused(error: unknown): Extract<ChatResult<unknown>, { ok: false }> {
+  return { ok: false, error: "failed", detail: error instanceof Error ? error.message : String(error) };
+}
+
 export function minutes(seconds: number) { return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`; }
 
 export function basename(path: string) { return path.split("/").pop() || path; }
