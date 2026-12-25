@@ -5,6 +5,8 @@ English | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md)
 ![DeckyDSH](docs/cover.png)
 
 [![Release](https://img.shields.io/github/v/release/Qiming-Liu/DeckyDSH?label=release)](https://github.com/Qiming-Liu/DeckyDSH/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Qiming-Liu/DeckyDSH/total?label=downloads)](https://github.com/Qiming-Liu/DeckyDSH/releases)
+[![License: GPL 3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](./LICENSE)
 
 A [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) plugin that runs the
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`) agent on
@@ -93,3 +95,7 @@ pnpm run build
 Backend tests need no Decky runtime; run them with CPython 3.14, Decky's bundled
 interpreter. `pnpm run runtime:manifest` refreshes `runtime/manifest.json` for the
 version pinned by the `dsh/` submodule.
+
+## License
+
+GPL-3.0. DeepSeek Harness keeps its own MIT license.

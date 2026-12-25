@@ -5,6 +5,8 @@
 ![DeckyDSH](docs/cover.png)
 
 [![Release](https://img.shields.io/github/v/release/Qiming-Liu/DeckyDSH?label=release)](https://github.com/Qiming-Liu/DeckyDSH/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Qiming-Liu/DeckyDSH/total?label=downloads)](https://github.com/Qiming-Liu/DeckyDSH/releases)
+[![License: GPL 3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](./LICENSE)
 
 一款 [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) 外掛，在 SteamOS 掌機的快速存取選單裡執行
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`dsh`）智慧代理。用手把直接和它對話，不必切換到桌面模式。
@@ -67,3 +69,7 @@ pnpm run build
 
 後端測試不需要 Decky 執行環境，用 CPython 3.14（Decky 內建的直譯器版本）執行。
 `pnpm run runtime:manifest` 會依 `dsh/` 子模組固定的版本更新 `runtime/manifest.json`。
+
+## 授權
+
+GPL-3.0。DeepSeek Harness 保留自己的 MIT 授權。

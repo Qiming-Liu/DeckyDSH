@@ -19,7 +19,7 @@ NAME = "DeckyDSH"
 
 def stage(destination: Path) -> None:
     destination.mkdir()
-    for name in ("package.json", "main.py", "README.md"):
+    for name in ("package.json", "main.py", "LICENSE", "README.md"):
         shutil.copy2(ROOT / name, destination / name)
     # The development tree keeps Decky's "debug" flag for live reload; releases drop it.
     metadata = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
