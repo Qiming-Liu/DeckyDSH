@@ -191,24 +191,44 @@ return {{appid: app.appid, launch_options: {json.dumps(options)}}};
 """
 
 
+# A shell takes NAME=value as a variable only before the first command, so a new one goes
+# in front of wrappers such as mangohud. A variable that is set already gets the new
+# value instead of a second entry; DLL overrides are joined, as each game may need several.
+EDIT_LAUNCH_JS = r"""function editLaunchOptions(old, before, after, remove) {
+  let value = old;
+  for (const part of remove) value = value.split(part).join("");
+  const isVariable = part => /^[A-Za-z_][A-Za-z0-9_]*=/.test(part);
+  // Without %command%, Steam passes the whole value to the game as arguments.
+  const parts = value.includes("%command%") ? value.split("%command%") : ["", value];
+  let head = parts[0].trim();
+  const variables = [], wrappers = [];
+  for (const part of before) {
+    if (value.includes(part)) continue;
+    if (!isVariable(part)) { wrappers.push(part); continue; }
+    const name = part.slice(0, part.indexOf("="));
+    const word = new RegExp(`(^|\\s)${name}=((?:"[^"]*"|'[^']*'|\\\\.|[^\\s"'\\\\])*)`);
+    const found = head.match(word);
+    if (!found) { variables.push(part); continue; }
+    const plain = text => text.replace(/["']/g, "");
+    const next = name === "WINEDLLOVERRIDES" ? `${name}="${plain(found[2])};${plain(part.slice(name.length + 1))}"` : part;
+    head = head.replace(word, (_, space) => space + next);
+  }
+  head = [...variables, head, ...wrappers].filter(Boolean).join(" ");
+  const tail = [parts.slice(1).join("%command%").trim(), ...after.filter(part => !value.includes(part))].filter(Boolean).join(" ");
+  return head || tail ? [head, "%command%", tail].filter(Boolean).join(" ") : "";
+}"""
+
+
 def js_edit_launch(appid: int, before: list[str], after: list[str], remove: list[str]) -> str:
     """Change launch options in place, so existing entries are never retyped."""
-    return APP % {"appid": appid} + f"""
+    return APP % {"appid": appid} + EDIT_LAUNCH_JS + f"""
 const details = await new Promise(resolve => {{
   const h = SteamClient.Apps.RegisterForAppDetails(app.appid, d => {{ h.unregister(); resolve(d); }});
   setTimeout(() => resolve(null), 4000);
 }});
 if (!details) throw new Error("Steam did not report this app's details");
 const old = details.strLaunchOptions ?? "";
-let value = old;
-for (const part of {json.dumps(remove)}) value = value.split(part).join("");
-const before = {json.dumps(before)}.filter(part => !value.includes(part));
-const after = {json.dumps(after)}.filter(part => !value.includes(part));
-// Without %command%, Steam passes the whole value to the game as arguments.
-const parts = value.includes("%command%") ? value.split("%command%") : ["", value];
-const head = [parts[0].trim(), ...before].filter(Boolean).join(" ");
-const tail = [parts.slice(1).join("%command%").trim(), ...after].filter(Boolean).join(" ");
-value = head || tail ? [head, "%command%", tail].filter(Boolean).join(" ") : "";
+const value = editLaunchOptions(old, {json.dumps(before)}, {json.dumps(after)}, {json.dumps(remove)});
 SteamClient.Apps.SetAppLaunchOptions(app.appid, value);
 return {{appid: app.appid, old, new: value}};
 """
